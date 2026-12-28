@@ -52,10 +52,10 @@ namespace MMP.Herald.Pipeline.Kernel;
 /// </para>
 ///
 /// <para>
-/// <b>Lazy-resolution contract.</b> The producer eagerly resolves
-/// <see cref="LogProperty.ResolvedValue"/> for any property whose
-/// <see cref="LogProperty.Value"/> is a <see cref="Func{T}"/> at envelope
-/// construction time. The factory runs on the producer thread while
+/// <b>Lazy-resolution contract.</b> When the producer fills the envelope, it
+/// calls the factory of each property whose value is a
+/// <see cref="Func{TResult}"/> and stores the result. A factory that throws
+/// gives a fallback text. The factory runs on the producer thread while
 /// the original async-flow context (tenant scope, HttpContext,
 /// AsyncLocal&lt;T&gt;) is still in effect. Deferring resolution to
 /// the drain thread is the cross-tenant PII vector closed in 0.10.2;
@@ -65,8 +65,8 @@ namespace MMP.Herald.Pipeline.Kernel;
 /// <para>
 /// <b>Cost shape.</b> Different from the in-pipeline transforms
 /// (redactor, sampler, enricher, dynamic level). Async is a producer/
-/// consumer split, not a per-event predicate; the producer always
-/// materialises to a value-typed envelope before enqueuing.
+/// consumer split, not a per-event predicate; the producer always copies
+/// the event into an envelope before enqueuing.
 /// </para>
 ///
 /// <para>
@@ -191,7 +191,8 @@ public sealed class FastPathAsyncSink : ILogger, IKernelSink, IAsyncDisposable
     /// Kernel-path entry. Copy the buffer into a reused envelope, enqueue,
     /// return. The producer allocates only when the queue is deeper than it
     /// has been before; a warm sink allocates nothing, at any property count
-    /// up to 16.
+    /// up to 16. An event with more than 16 properties allocates one array on
+    /// each call.
     /// </summary>
     public void Log(in LogEventBuffer buffer)
     {

@@ -6,8 +6,33 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- **On the async route, the inner kernel sink now receives typed-call properties
+  in `LogEventBuffer.CompactProperties`, as on the sync route.** Before, it
+  received them in `Properties`.
+  - Who is affected: an `IKernelSink` that reads only `buffer.Properties`.
+  - Symptom: zero properties and no error.
+  - What to do: read the span that is not empty, or call `buffer.ToLogEvent()`.
+    A sink that derives from `HeraldSinkBase` and keeps the default
+    implementation needs no change.
+- **`Utf8JsonFormatter` output on the async route now matches the sync route.** A
+  number is written as a number (`"value":42`). Before, it was a quoted string
+  with a `capture_mode` field.
+
 ### Fixed
 
+- **The async sink no longer boxes numbers at the handoff.** `FastPathAsyncSink`
+  (`WithFastAsyncSink`) boxed each number on the calling thread: 24 bytes for
+  `int`, `long`, `double`, `bool`, `DateTime` and `TimeSpan`, and 32 bytes for
+  `Guid`, `decimal` and `DateTimeOffset`. It did this also for an event that the
+  full queue dropped. A warm sink with a kernel inner sink now allocates 0 bytes
+  on both threads for an event of up to 16 properties.
+- **`SafeCompositeLogger` no longer allocates an enumerator on its kernel
+  path.** The enumerator cost 40 bytes for each event.
+- **The queue now carries a reference to a reused envelope.** Each sink keeps as
+  many spare envelopes as its deepest queue has needed: about 450 bytes each, at
+  most the queue capacity.
 - **A `with` copy of `LogEvent` no longer answers `GetProperty` from the
   original properties.** `LogEvent` caches a property-name index on the first
   `GetProperty` or `HasProperty` call. The compiler-generated copy constructor
