@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "pass": true,
+  "verified": "[suppressed: public repo]",
+  "blockers": [],
+  "reviewer": "one builder and reviewer sessions in three rounds (round 2 was a block, round 3 passed), plus one test review; all same-vendor models with fresh context (kernel-path rule: two reviewers)",
+  "branch": "fix/dispose-drains-fast-async-sink",
+  "commit": "bafb92d",
+  "anchor": {
+    "commandRun": "a console program that logs 9 events through WithFastAsyncSink, awaits DisposeAsync and returns; 30 runs for each of 5 routes, lines counted from outside the process. The check existed before the fix and shares no code with the test suite.",
+    "outputTail": "[suppressed: public repo]"
+  },
+  "untestedScope": "No review by a model from another vendor. BenchmarkDotNet before and after not run; a reviewer's probe measured about 33 ns more for one call in the mean of 8 pairs, inside the run-to-run spread of that probe. Linux and ARM64 not run. One reviewer mutation still survives. Not fixed and stated in the run ledger: a reload during dispose can deliver to a disposed sink (also on main), a second dispose, a sink whose own Dispose blocks, and two reload defects on main. Direct deliveries during a reload are in no report count.",
+  "notes": "[suppressed: public repo]",
+  "publicRedacted": true
+}

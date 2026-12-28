@@ -48,4 +48,11 @@ internal sealed class KernelHolder
     /// every subsequent dispatch through the decorator-chain fallback.
     /// </summary>
     public void Swap(LogKernel? next) => Volatile.Write(ref _current, next);
+
+    /// <summary>
+    /// Replace the current kernel only when it is still
+    /// <paramref name="expected"/>. Returns whether it was replaced.
+    /// </summary>
+    public bool TrySwap(LogKernel? expected, LogKernel? next) =>
+        ReferenceEquals(Interlocked.CompareExchange(ref _current, next, expected), expected);
 }

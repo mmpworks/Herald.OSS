@@ -140,7 +140,11 @@ public sealed class SafeCompositeLogger : ILogger, IKernelSink, IDescribable, IC
     /// single reporting channel.
     /// </para>
     /// </summary>
-    public void Log(in LogEventBuffer buffer)
+    public void Log(in LogEventBuffer buffer) => TryLog(in buffer);
+
+    // Returns false when a child threw. The failure sink already has the
+    // exception by then; an audit failure is thrown.
+    internal bool TryLog(in LogEventBuffer buffer)
     {
         var children = Volatile.Read(ref _children);
 
@@ -148,6 +152,7 @@ public sealed class SafeCompositeLogger : ILogger, IKernelSink, IDescribable, IC
         // nullable LogEvent keeps the kernel-only common case fully 0-alloc.
         LogEvent? heapEvent = null;
         AuditLogFailureException? auditFailure = null;
+        var delivered = true;
 
         // Indexed: foreach over IReadOnlyList allocates its enumerator (40 B).
         for (var i = 0; i < children.Count; i++)
@@ -173,6 +178,7 @@ public sealed class SafeCompositeLogger : ILogger, IKernelSink, IDescribable, IC
                 // cost lands only when something actually went wrong.
                 heapEvent ??= buffer.ToLogEvent();
                 HandleChildException(child, exception, heapEvent, ref auditFailure);
+                delivered = false;
             }
         }
 
@@ -180,6 +186,8 @@ public sealed class SafeCompositeLogger : ILogger, IKernelSink, IDescribable, IC
         {
             throw auditFailure;
         }
+
+        return delivered;
     }
 
     // Fan-out stays sequential on LogAsync so failure ordering and audit

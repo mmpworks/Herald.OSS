@@ -187,6 +187,18 @@ public sealed class FastPathAsyncSink : ILogger, IKernelSink, IAsyncDisposable
     /// </summary>
     public string ConstructionTenant => _constructionTenant;
 
+    /// <summary>The sink the consumer forwards to.</summary>
+    internal ILogger Inner => _inner;
+
+    /// <summary>True once the consumer has finished and no event is queued.</summary>
+    internal bool IsDrained => UndeliveredCount == 0;
+
+    /// <summary>
+    /// Events still queued, plus the one a running consumer holds. Use it after
+    /// a drain: while the queue is open, an idle consumer counts as one too.
+    /// </summary>
+    internal long UndeliveredCount => _channel.Reader.Count + (_consumer.IsCompleted ? 0 : 1);
+
     /// <summary>
     /// Kernel-path entry. Copy the buffer into a reused envelope, enqueue,
     /// return. The producer allocates only when the queue is deeper than it
