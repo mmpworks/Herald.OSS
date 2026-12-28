@@ -131,6 +131,8 @@ internal sealed class FlightRecorderRing
         foreach (ref readonly var property in line.Properties)
         {
             if (!IsFixed(property.Value)) return false;
+            // A private value must become text on this thread, not at the replay.
+            if (property.IsPiiSensitive && property.Value is not (null or string)) return false;
         }
         return true;
     }
