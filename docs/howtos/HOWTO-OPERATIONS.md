@@ -111,8 +111,39 @@ This includes the queue that `WithFastAsyncSink` installs. Disposing the
 
 Without the drain, async events queued at the moment of exit can be
 lost. Herald installs no process-exit hook, so a program that returns
-without a dispose loses them. The wait for a stuck sink is bounded:
-events still queued after five seconds can be lost too.
+without a dispose loses them.
+
+What dispose does with a `WithFastAsyncSink` queue:
+
+1. **It is a shutdown, not a flush.** After `AsyncResource.DisposeAsync()`
+   the queue stays closed and logging is synchronous. Do not call it to
+   empty the queue of a pipeline you want to keep asynchronous.
+2. **An event logged while the queue drains is dropped and counted.**
+   Stop your producers before you dispose.
+3. **An event logged after dispose goes to the sink on the caller's
+   thread.** A failure of an audit sink then throws to the caller, as on a
+   pipeline with no async sink.
+4. **The wait for the queue ends after five seconds.** Events still
+   queued then can be lost. Later events are dropped, so a stuck sink does
+   not block your threads. The limit covers the drain only: a sink whose
+   own `Dispose` blocks can hold shutdown longer.
+5. **A hot reload does not shorten the drain.** Dispose also waits for the
+   queues that earlier reloads replaced, inside the same five seconds. A
+   reload that arrives after dispose started applies without an async
+   queue.
+
+Each dispose that drains events writes one line:
+
+```text
+Async sink shutdown: 9 queued, 9 delivered, 0 failed, 1 dropped during the drain, 0 abandoned at the time-out
+```
+
+`queued` counts the events the drained queues accepted since they were
+built. `delivered` counts the events handed to the sinks; a sink that
+throws reports that failure itself. When events were lost, the line goes
+to `QuickLogResult.FailureSink` with the source
+`FastPathAsyncSink.Shutdown`. When none were lost, it is an `Info` notice
+on `HeraldRuntimeMessages`.
 
 ## JSON config round-trip
 

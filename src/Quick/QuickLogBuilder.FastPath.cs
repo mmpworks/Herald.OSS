@@ -172,7 +172,15 @@ public sealed partial class QuickLogBuilder
     /// process exits. Dispose drains the queue, then releases the sinks. It
     /// waits at most
     /// <see cref="MMP.Herald.Pipeline.Kernel.FastPathAsyncSink.DefaultDrainTimeout"/>
-    /// for a stuck sink. Without a dispose, queued events are lost.
+    /// for the queue; a sink whose own Dispose blocks is outside that limit.
+    /// Without a dispose, queued events are lost.
+    /// </para>
+    ///
+    /// <para>
+    /// Dispose is a shutdown, not a flush. An event logged while the queue
+    /// drains is dropped and counted. An event logged after it reaches the
+    /// sinks on the caller's thread, and an audit sink failure then throws to
+    /// the caller. Dispose reports lost events to the failure sink.
     /// </para>
     /// </summary>
     public QuickLogBuilder WithFastAsyncSink(int boundedCapacity = 4096)

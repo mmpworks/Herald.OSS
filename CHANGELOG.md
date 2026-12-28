@@ -6,6 +6,19 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- **Dispose of a `WithFastAsyncSink` pipeline is a shutdown with a defined
+  contract.** An event logged while the queue drains is dropped and counted. An
+  event logged after dispose reaches the sinks on the caller's thread, and an
+  audit sink failure there throws to the caller. `AsyncResource.DisposeAsync()`
+  is not a flush: logging is synchronous after it. The five-second limit covers
+  the drain only, so a sink whose own `Dispose` blocks is outside it. Each
+  dispose that drains events writes one line with the events queued, delivered,
+  failed, dropped during the drain and abandoned at the time-out. The line goes
+  to the failure sink when events were lost, and to `HeraldRuntimeMessages` as
+  an `Info` notice when none were. Pinned by `FastAsyncSinkDisposalReportTests`.
+
 ### Fixed
 
 - **Disposing a pipeline built with `WithFastAsyncSink` no longer loses its
@@ -14,8 +27,11 @@ this project adheres to [Semantic Versioning](https://semver.org/).
   the adapters' dispose and a direct dispose of `AsyncResource` now drain the
   queue first and dispose the sinks after it. A stuck sink ends the wait after
   the existing five-second drain time-out. `AsyncResource` is now also set on
-  every hot-reload pipeline, because a reload can add the async sink. Pinned
-  by `FastAsyncSinkDisposalTests`.
+  every hot-reload pipeline, because a reload can add the async sink. Dispose
+  also drains the queues that earlier hot reloads replaced or removed; those
+  events were lost before. A reload that arrives after dispose started applies
+  without an async queue. Pinned by `FastAsyncSinkDisposalTests` and
+  `FastAsyncSinkReloadDisposalTests`.
 - **A `with` copy of `LogEvent` no longer answers `GetProperty` from the
   original properties.** `LogEvent` caches a property-name index on the first
   `GetProperty` or `HasProperty` call. The compiler-generated copy constructor
