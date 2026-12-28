@@ -19,12 +19,21 @@ automatically. AOT-clean. Trim-safe. The full surface — the Serilog
 compatibility layer and the zero-allocation typed path alike — ships on
 all three TFMs with no feature gap between them.
 
-## Status — v0.14.0
+## Status — v0.14.1
 
 Herald.OSS is the canonical Apache 2.0 upstream that the rest of the
 Herald ecosystem absorbs from.
 
-v0.13.0 is an **additive** release: `KnownLogLevels.Trace/Info/Warn/Critical`
+v0.14.1 is a **security and reliability** release. Upgrade if you use
+`WithFastRedaction`. In 0.14.0 and earlier, its rules were skipped for
+events that left the kernel path (custom filters, async logging,
+`ForContext` loggers, and some Microsoft.Extensions.Logging calls), so
+values it should have hidden reached the sinks. Check your stored logs.
+The release also makes `WithFlightRecorder()` record, and a hot reload
+that lowers the log level now takes effect. Details in the
+[CHANGELOG](CHANGELOG.md).
+
+v0.13.0 was an **additive** release: `KnownLogLevels.Trace/Info/Warn/Critical`
 now exist as aliases onto the same instances as
 `Verbose/Information/Warning/Fatal` — identical keys and wire behavior,
 so short-vocabulary code compiles unchanged and nothing changes at
@@ -396,7 +405,7 @@ dotnet add package Herald.OSS
 Or pin the version in your project file:
 
 ```xml
-<PackageReference Include="Herald.OSS" Version="0.14.0" />
+<PackageReference Include="Herald.OSS" Version="0.14.1" />
 ```
 
 ## Quick example

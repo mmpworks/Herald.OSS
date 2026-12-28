@@ -6,9 +6,11 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.14.1] — 2026-12-28
+
 ### Fixed
 
-- **`WithFastRedaction` now covers every logged event.** The rules ran on the
+- **`WithFastRedaction` no longer skips events that leave the kernel path.** The rules ran on the
   kernel path only. An event that took the decorator chain kept its original
   values, in the properties and in the rendered message. That happened with a
   custom filter, async logging, batching or any other option that turns the
