@@ -1,6 +1,7 @@
 #nullable enable
 
 using System;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using MMP.Herald.Pipeline;
@@ -15,9 +16,10 @@ namespace MMP.Herald.Quick;
 /// that list as the bootstrap result's <c>AsyncResource</c>.
 ///
 /// <para>
-/// The wrapper is read from the logger at dispose time because a hot reload
-/// replaces it. The factory's resources are disposed after the drain, since
-/// the queued events still have to pass through them.
+/// The wrappers are read from the logger at dispose time because a hot reload
+/// replaces them, and a replaced one can still have events queued. The
+/// factory's resources are disposed after the drain, since the queued events
+/// still have to pass through them.
 /// </para>
 /// </summary>
 internal sealed class FastPathAsyncSinkOwner(
@@ -39,7 +41,7 @@ internal sealed class FastPathAsyncSinkOwner(
 
         try
         {
-            await RetireWrapperAsync().ConfigureAwait(false);
+            await DrainWrappersAsync().ConfigureAwait(false);
         }
         finally
         {
@@ -57,22 +59,28 @@ internal sealed class FastPathAsyncSinkOwner(
         }
     }
 
-    private async ValueTask RetireWrapperAsync()
+    // Closing the slot first means a concurrent reload cannot add a queue this
+    // drain does not know about. The wrappers drain side by side, so one
+    // time-out covers them all.
+    private async ValueTask DrainWrappersAsync()
     {
-        var wrapper = logger.InstallFastPathAsyncSink(null);
-        if (wrapper is null) return;
+        var wrappers = logger.FastPathAsyncSinkSlot.Close();
+        await Task.WhenAll(wrappers.Select(DrainAsync)).ConfigureAwait(false);
 
-        var wrapperKernel = logger.KernelOrNull;
-        await wrapper.DisposeAsync().ConfigureAwait(false);
-
-        // A retired wrapper rejects events. Send late ones straight to the
+        // A drained wrapper rejects events. Send late ones straight to the
         // sinks, as a pipeline with no async sink does. After a timed-out drain
-        // the wrapper stays in place: the sink is stuck, and a direct call
-        // would block the caller on it. A kernel swapped in by a concurrent
-        // reload is left alone.
-        if (wrapper.IsDrained && ReferenceEquals(logger.KernelOrNull, wrapperKernel))
+        // the wrapper stays in place: a sink is stuck, and a direct call could
+        // block the caller on it.
+        if (wrappers.All(static w => w.IsDrained))
         {
-            logger.SwapKernel(KernelCompiler.CompileFanOut(new[] { wrapper.Inner }));
+            logger.FastPathAsyncSinkSlot.BypassCurrent();
         }
     }
+
+    // The reload that retired a wrapper disposes it, and a second DisposeAsync
+    // returns before the drain ends. DrainAsync waits for the queue itself.
+    private Task DrainAsync(FastPathAsyncSink wrapper) =>
+        ReferenceEquals(wrapper, logger.FastPathAsyncSinkOrNull)
+            ? wrapper.DisposeAsync().AsTask()
+            : wrapper.DrainAsync().AsTask();
 }

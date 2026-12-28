@@ -193,7 +193,7 @@ public sealed class FastPathAsyncSink : ILogger, IKernelSink, IAsyncDisposable
     internal ILogger Inner => _inner;
 
     /// <summary>True once the consumer has finished and no event is queued.</summary>
-    internal bool IsDrained => _consumer.IsCompleted;
+    internal bool IsDrained => _consumer.IsCompleted && _channel.Reader.Count == 0;
 
     /// <summary>
     /// Kernel-path entry. Materialise the buffer to an inline value-typed
