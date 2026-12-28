@@ -137,7 +137,37 @@ public sealed class TypedArgsCSharp12BindingTests
             "log.Information(\"{A} {B} {C}\", 1, \"second\", \"third\");",
             new object?[] { 1, "second", "third" }, "1 second third",
         },
+        new object[]
+        {
+            "log.Warning(\"{A} {B}\", \"first\", \"second\");",
+            new object?[] { "first", "second" }, "first second",
+        },
+        new object[]
+        {
+            "log.Information(\"{A} {B}\", \"first\", default(string));",
+            new object?[] { "first", null }, "first null",
+        },
+        new object[]
+        {
+            "log.Information(\"{A} {B}\", \"first\", (object?)null);",
+            new object?[] { "first", null }, "first null",
+        },
+        NumbersThenString(5),
+        NumbersThenString(9),
+        NumbersThenString(16),
     };
+
+    private static object[] NumbersThenString(int arity)
+    {
+        var numbers = Enumerable.Range(1, arity - 1).ToArray();
+        var template = string.Join(" ", Enumerable.Range(1, arity).Select(i => $"{{P{i}}}"));
+        return new object[]
+        {
+            $"log.Information(\"{template}\", {string.Join(", ", numbers)}, \"last\");",
+            numbers.Cast<object?>().Append("last").ToArray(),
+            string.Join(" ", numbers) + " last",
+        };
+    }
 
     [Theory]
     [MemberData(nameof(RunCases))]
@@ -163,6 +193,19 @@ public sealed class TypedArgsCSharp12BindingTests
             ("User", (object?)"ann"), ("City", (object?)"Oslo"));
     }
 
+    [Fact]
+    public void Compiled_call_delivers_every_value_under_the_camel_case_policy()
+    {
+        // No assertion on Message: under this policy a bridge sink receives the
+        // message with its holes unfilled. That defect is older than the guard.
+        var logged = RunAgainstCapturingSink(
+            "log.Information(\"{UserId} {CityName}\", \"ann\", \"Oslo\");",
+            MMP.Herald.Templating.PropertyNamingPolicy.Camel);
+
+        logged.Properties.Select(p => (p.Name, p.Value)).Should().Equal(
+            ("userId", (object?)"ann"), ("cityName", (object?)"Oslo"));
+    }
+
     // ─── Declared behaviour: the calls the CHANGELOG lists ───────────────
 
     [Theory]
@@ -183,6 +226,7 @@ public sealed class TypedArgsCSharp12BindingTests
     [InlineData("log.Information<string, int>(\"{A} {B}\", \"a\", 1, \"UserId\");", "CS1503")]
     // One value more than the largest overload takes.
     [InlineData("log.Information(\"t\", 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, \"x\");", "CS1503")]
+    [InlineData("log.Information(\"t\", \"1\", \"2\", \"3\", \"4\", \"5\", \"6\", \"7\", \"8\", \"9\", \"10\", \"11\", \"12\", \"13\", \"14\", \"15\", \"16\", \"17\");", "CS1503")]
     // An expression tree cannot omit an optional argument.
     [InlineData("System.Linq.Expressions.Expression<System.Action> e = () => log.Information(\"t\", \"a\", \"b\");", "CS0854")]
     [InlineData("System.Action<string, int, string?> d = log.Information<int>;", "CS0123")]
@@ -201,6 +245,19 @@ public sealed class TypedArgsCSharp12BindingTests
         // Known gap, pinned so that a change is visible. Both expressions take
         // the type of the parameter, and the guard is the next parameter.
         AssertBinds(call, expectedArity: 1, expectCategory: false);
+    }
+
+    [Fact]
+    public void Untyped_default_value_does_not_reach_the_sink()
+    {
+        // The run-time side of the same known gap. The template is unique to
+        // this test: the call caches one name for it, and the name cache is
+        // process-wide and has no arity in its key.
+        var logged = RunAgainstCapturingSink(
+            "log.Information(\"{OnlyHere} {Lost}\", \"a\", default);");
+
+        logged.Properties.Should().ContainSingle().Which.Value.Should().Be("a");
+        logged.Message.Should().Be("a {Lost}");
     }
 
     [Theory]
@@ -335,7 +392,8 @@ public sealed class TypedArgsCSharp12BindingTests
             .GetSymbolsWithName(n => n.StartsWith("Intercepted_", StringComparison.Ordinal), SymbolFilter.Member)
             .OfType<IMethodSymbol>();
 
-    private static LogEvent RunAgainstCapturingSink(string body)
+    private static LogEvent RunAgainstCapturingSink(
+        string body, MMP.Herald.Templating.IPropertyNamingPolicy? policy = null)
     {
         var compilation = Compile(body);
         Errors(compilation).Should().BeEmpty($"`{body}` must compile at C# 12");
@@ -348,12 +406,12 @@ public sealed class TypedArgsCSharp12BindingTests
             .GetType("Caller")!.GetMethod("Run", BindingFlags.Public | BindingFlags.Static)!;
 
         var sink = new CapturingBridge();
-        var logger = QuickLogBuilder.Create()
+        var builder = QuickLogBuilder.Create()
             .WithBridge(sink)
             .WithMinimumLevel("trace")
-            .SuppressNamingPolicyAnnouncement()
-            .BuildAndCommit()
-            .Logger;
+            .SuppressNamingPolicyAnnouncement();
+        if (policy is not null) builder = builder.WithNamingPolicy(policy);
+        var logger = builder.BuildAndCommit().Logger;
         run.Invoke(null, new object[] { logger });
 
         return sink.Captured.Should().ContainSingle().Subject;
