@@ -419,7 +419,7 @@ public sealed class HotReloadableLoggingBootstrap : IDisposable
                 ? null
                 : ConfigDiffDetector.Detect(_currentConfig, newConfig);
 
-            if (TryLevelOnlyReload(diff, newConfig, runtimeBootstrap))
+            if (TryLevelOnlyReload(diff, jsonConfig, newConfig))
             {
                 sw.Stop();
                 OnReloadCompleted?.Invoke(new ReloadDiagnostics(
@@ -454,8 +454,8 @@ public sealed class HotReloadableLoggingBootstrap : IDisposable
     // fast path applied; false to defer to the next branch.
     private bool TryLevelOnlyReload(
         ConfigDiff? diff,
-        LoggingRuntimeConfiguration newConfig,
-        LoggingRuntimeBootstrapResult runtimeBootstrap)
+        Configuration.Json.JsonLoggingConfig jsonConfig,
+        LoggingRuntimeConfiguration newConfig)
     {
         if (diff is null || !diff.IsLevelOnly) return false;
         if (_currentGlobalSwitch is null) return false;
@@ -464,6 +464,7 @@ public sealed class HotReloadableLoggingBootstrap : IDisposable
         if (newConfig.PipelinePolicy.FlightRecorderPolicy is not null) return false;
 
         var newMin = newConfig.PipelinePolicy.DynamicLevelPolicy.GlobalLevelSwitch.MinimumLevel;
+        ReinstallRedaction(jsonConfig);
         _currentGlobalSwitch.MinimumLevel = newMin;
 
         // Recompute the per-known-level accept booleans on the outer
@@ -542,6 +543,7 @@ public sealed class HotReloadableLoggingBootstrap : IDisposable
                 "Hot reload rebuild did not produce a SwappableLogger. " +
                 "Ensure HotReload is enabled in the new configuration.");
 
+        ReinstallRedaction(jsonConfig);
         _swappableLogger.SwapInner(newInnerPipeline);
 
         // Swap the kernel-fast-path delegate too. StructuredLogger caches
@@ -632,6 +634,7 @@ public sealed class HotReloadableLoggingBootstrap : IDisposable
             // (and old sinks) for the next nanoseconds — both paths reach
             // a coherent set of sinks per call.
             var newSinks = newComposite.Children;
+            ReinstallRedaction(jsonConfig);
             var oldSinks = existingComposite.SwapChildren(newSinks);
 
             // Swap the kernel so kernel-eligible callers also see new sinks.
@@ -844,26 +847,7 @@ public sealed class HotReloadableLoggingBootstrap : IDisposable
     {
         if (_structuredLogger is null) return;
 
-        // Redaction
-        if (jsonConfig.FastPathRedaction is { Rules.Count: > 0 } redactCfg)
-        {
-            var rules = new Pipeline.Processors.CompiledRedactionRule[redactCfg.Rules.Count];
-            for (var i = 0; i < redactCfg.Rules.Count; i++)
-            {
-                var entry = redactCfg.Rules[i];
-                rules[i] = new Pipeline.Processors.CompiledRedactionRule(
-                    PropertyNamePattern: entry.PropertyName,
-                    Mode: ParseRedactionMode(entry.Mode),
-                    MaskChar: entry.MaskChar,
-                    VisibleChars: entry.VisibleChars);
-            }
-            _structuredLogger.InstallFastPathRedactor(
-                new Pipeline.Kernel.FastPathRedactor(rules));
-        }
-        else
-        {
-            _structuredLogger.InstallFastPathRedactor(null);
-        }
+        ReinstallRedaction(jsonConfig);
 
         // Sampling
         _structuredLogger.InstallFastPathSampler(
@@ -949,6 +933,34 @@ public sealed class HotReloadableLoggingBootstrap : IDisposable
             {
                 _janitor.Schedule(prior);
             }
+        }
+    }
+
+    // Runs before a reload publishes anything new. A rule added together with a
+    // sink must be active before the first event reaches that sink, and the two
+    // delta paths must not report success while an added rule is ignored.
+    private void ReinstallRedaction(Configuration.Json.JsonLoggingConfig jsonConfig)
+    {
+        if (_structuredLogger is null) return;
+
+        if (jsonConfig.FastPathRedaction is { Rules.Count: > 0 } redactCfg)
+        {
+            var rules = new Pipeline.Processors.CompiledRedactionRule[redactCfg.Rules.Count];
+            for (var i = 0; i < redactCfg.Rules.Count; i++)
+            {
+                var entry = redactCfg.Rules[i];
+                rules[i] = new Pipeline.Processors.CompiledRedactionRule(
+                    PropertyNamePattern: entry.PropertyName,
+                    Mode: ParseRedactionMode(entry.Mode),
+                    MaskChar: entry.MaskChar,
+                    VisibleChars: entry.VisibleChars);
+            }
+            _structuredLogger.InstallFastPathRedactor(
+                new Pipeline.Kernel.FastPathRedactor(rules));
+        }
+        else
+        {
+            _structuredLogger.InstallFastPathRedactor(null);
         }
     }
 

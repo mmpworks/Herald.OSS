@@ -1333,6 +1333,8 @@ public sealed partial class StructuredLogger : ILogger, IComponentMetadata, IInt
         _entryLevel = entryLevel;
     }
 
+    internal LogLevel? RecorderEntryLevelOrNull => _recorderGate?.CaptureFloor;
+
     /// <summary>
     /// Hot reload: take the entry gate of the freshly built pipeline. Without
     /// this the live logger keeps the entry level it was constructed with, and
@@ -1601,7 +1603,7 @@ public sealed partial class StructuredLogger : ILogger, IComponentMetadata, IInt
             MergeContexts(_defaultContext, defaultContext),
             _includeCallerInfo,
             _levelRegistry,
-            _minimumLevel,
+            _entryLevel ?? _minimumLevel,
             _kernelHolder,
             _dateTimeProvider,
             _namingPolicy,

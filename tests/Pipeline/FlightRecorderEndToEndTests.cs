@@ -299,4 +299,69 @@ public sealed class FlightRecorderEndToEndTests
 
         Assert.Equal(["after"], sink.Lines);
     }
+
+    private static MMP.Herald.Pipeline.Processors.CompiledRedactionRule RemoveSsn() =>
+        new("Ssn", MMP.Herald.Output.Rendering.RedactionMode.Remove);
+
+    [Fact]
+    public void Fast_redaction_covers_microsoft_logging_calls_with_an_event_id_or_exception()
+    {
+        var (log, sink) = Build(b => b.WithMinimumLevel("information").WithFastRedaction(RemoveSsn()));
+        using var provider = new MMP.Herald.Addons.MelAdapter.HeraldLoggerProvider(log);
+        var mel = provider.CreateLogger("app");
+
+        Microsoft.Extensions.Logging.LoggerExtensions.LogInformation(
+            mel, new Microsoft.Extensions.Logging.EventId(7), "user {Ssn}", "123-45-6789");
+        Microsoft.Extensions.Logging.LoggerExtensions.LogError(
+            mel, new InvalidOperationException("x"), "failed {Ssn}", "123-45-6789");
+
+        Assert.Equal(2, sink.Events.Count);
+        Assert.All(sink.Events, e => Assert.DoesNotContain("123-45-6789", e.Message));
+        Assert.All(sink.Events, e => Assert.DoesNotContain(e.Properties, p => Equals(p.Value, "123-45-6789")));
+    }
+
+    [Fact]
+    public void Hot_path_logger_events_reach_the_recorder()
+    {
+        var sink = new Capture();
+        var hot = QuickLogBuilder.Create("flight-recorder-hot").WithBridge(sink)
+            .WithMinimumLevel("information").WithFlightRecorder().BuildAndCommit().CreateHotPathLogger();
+
+        hot.Debug(LogCategory.App, "held");
+        Assert.Empty(sink.Lines);
+        hot.Error(LogCategory.App, "boom");
+        Assert.Equal(["held", "boom"], sink.Lines);
+    }
+
+    [Fact]
+    public void Level_only_reload_also_installs_a_new_redaction_rule()
+    {
+        var sink = new Capture();
+        QuickLogBuilder Config(string level) => QuickLogBuilder.Create("reload-redact")
+            .WithBridge(sink).WithMinimumLevel(level).WithDynamicLevels().WithHotReload();
+        var live = Config("information").BuildAndCommit();
+        using var reload = live.HotReloadBootstrap!;
+        reload.Reload(Config("information").ExportConfig());
+
+        reload.Reload(Config("warn").WithFastRedaction(RemoveSsn()).ExportConfig());
+        live.Logger.Error(LogCategory.App, "user {Ssn}", "123-45-6789");
+
+        Assert.DoesNotContain("123-45-6789", Assert.Single(sink.Events).Message);
+    }
+
+    [Fact]
+    public void Context_logger_made_after_a_reload_uses_the_new_level()
+    {
+        var sink = new Capture();
+        QuickLogBuilder Config(string level) => QuickLogBuilder.Create("reload-context")
+            .WithBridge(sink).WithMinimumLevel(level).WithHotReload();
+        var live = Config("information").BuildAndCommit();
+        using var reload = live.HotReloadBootstrap!;
+        reload.Reload(Config("debug").ExportConfig());
+
+        live.Logger.ForContext(new System.Collections.Generic.Dictionary<string, object?> { ["tenant"] = "a" })
+            .Debug(LogCategory.App, "seen");
+
+        Assert.Equal(["seen"], sink.Lines);
+    }
 }
