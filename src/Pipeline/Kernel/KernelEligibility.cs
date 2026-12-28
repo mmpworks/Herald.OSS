@@ -131,12 +131,12 @@ public static class KernelEligibility
                 return policy.PostFilteringPolicy is null;
 
             case "flightrecorder":
-                // The FlightRecorder step handler installs a ring-buffer
-                // decorator only when FlightRecorderPolicy is set. Kernel
-                // tolerates the step when no policy is configured — the
-                // configured case forces the chain path because the recorder
-                // wraps the pipeline and is not kernel-aware.
-                return policy.FlightRecorderPolicy is null;
+                // The kernel runs the recorder when the recorder sees events
+                // first. Custom decorators keep the chain: they must see an
+                // event when it is logged, before the recorder holds it.
+                return policy.FlightRecorderPolicy is null
+                    || (FlightRecorderLevelGate.RecorderSeesEventsFirst(policy.Strategy)
+                        && policy.CustomDecorators is not { Count: > 0 });
 
             default:
                 return true;

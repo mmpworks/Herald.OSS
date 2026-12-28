@@ -569,7 +569,7 @@ public sealed partial class QuickLogBuilder
         // logger sees a consistent (kernel + wrapper) pair after this
         // call returns. Drain the prior wrapper if Install returned one.
         var prior = logger.InstallFastPathAsyncSink(asyncWrapper);
-        logger.SwapKernel(newKernel);
+        logger.SwapKernel(logger.WithRecorder(newKernel));
 
         if (prior is not null)
         {

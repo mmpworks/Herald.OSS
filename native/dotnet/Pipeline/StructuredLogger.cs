@@ -1333,6 +1333,9 @@ public sealed partial class StructuredLogger : ILogger, IComponentMetadata, IInt
         _entryLevel = entryLevel;
     }
 
+    /// <summary>Keep the recorder in front of a kernel built after this pipeline was.</summary>
+    internal LogKernel WithRecorder(LogKernel kernel) => _recorderGate?.Wrap(kernel) ?? kernel;
+
     internal LogLevel? RecorderEntryLevelOrNull => _recorderGate?.CaptureFloor;
 
     /// <summary>
@@ -1425,7 +1428,9 @@ public sealed partial class StructuredLogger : ILogger, IComponentMetadata, IInt
     private bool ShouldDropForSampler()
     {
         var sampler = System.Threading.Volatile.Read(ref _fastSampler);
-        return sampler is not null && !sampler.ShouldEmit();
+        // A sampler ahead of the recorder would discard held lines and errors,
+        // and a discarded error never triggers the replay.
+        return sampler is not null && _recorderGate is null && !sampler.ShouldEmit();
     }
 
     /// <summary>

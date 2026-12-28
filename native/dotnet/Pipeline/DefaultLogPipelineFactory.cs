@@ -173,6 +173,8 @@ public sealed class DefaultLogPipelineFactory : ILogPipelineFactory
             ApplyStep(step, builder, policy, filters, failureSink, useDeferredRendering, templateParser, pipelineAccessor, levelRegistry, recorderGate);
         }
 
+        recorderGate?.SendFullEventsTo(builder.CurrentPipeline, eventFactory, _scopeProvider);
+
         return new ChainAssembly(builder, eventFactory, effectiveMinimum, useDeferredRendering, recorderGate);
     }
 
@@ -196,7 +198,7 @@ public sealed class DefaultLogPipelineFactory : ILogPipelineFactory
         // sink reports through the same channel SafeCompositeLogger uses on
         // the chain path.
         var kernel = TryCompileKernel(routedSinks, policy, assembly.UseDeferredRendering, failureSink,
-            out var kernelDiagnostic);
+            assembly.RecorderGate, out var kernelDiagnostic);
 
         var built = assembly.Builder.Build(
             assembly.EventFactory, _scopeProvider, _includeCallerInfo,
@@ -291,6 +293,7 @@ public sealed class DefaultLogPipelineFactory : ILogPipelineFactory
         LogPipelinePolicy policy,
         bool useDeferredRendering,
         ILogFailureSink failureSink,
+        FlightRecorderLevelGate? recorderGate,
         out KernelDiagnostic diagnostic)
     {
         var routedChildren = routedSinks is SafeCompositeLogger c ? c.Children : null;
@@ -326,6 +329,16 @@ public sealed class DefaultLogPipelineFactory : ILogPipelineFactory
             return null;
         }
 
+        // An enricher must observe an event when it is logged. Behind the
+        // recorder it would run at replay time, on the wrong thread and moment.
+        if (recorderGate is not null && enrichers.Count > 0)
+        {
+            const string reason = "enrichers present with a flight recorder";
+            KernelIntrospection.RecordRejection(reason);
+            diagnostic = new KernelDiagnostic(KernelEligible: false, RejectionReason: reason, Advisories: advisories);
+            return null;
+        }
+
         // Strict per-sink IKernelSink check. Every built-in Herald.OSS sink
         // implements IKernelSink; custom sinks that skip it fall back to
         // the chain path. The diagnostic carries the rejection reason so
@@ -340,7 +353,8 @@ public sealed class DefaultLogPipelineFactory : ILogPipelineFactory
 
         var kernelDecorators = ExtractKernelDecorators(policy.CustomDecorators);
         diagnostic = new KernelDiagnostic(KernelEligible: true, RejectionReason: null, Advisories: advisories);
-        return KernelCompiler.CompileFanOut(children, enrichers, kernelDecorators, failureSink);
+        var kernel = KernelCompiler.CompileFanOut(children, enrichers, kernelDecorators, failureSink);
+        return recorderGate?.Wrap(kernel) ?? kernel;
     }
 
     // Build the non-blocking advisory list. Today the only advisory: any

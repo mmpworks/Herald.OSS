@@ -6,6 +6,30 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [Unreleased]
+
+### Changed
+
+- **The flight recorder adds no memory per line.** The slots are reserved once,
+  when the logger is built: 200 by default, changed with
+  `WithFlightRecorder(bufferSize: …)`. On .NET 10 in this test environment:
+
+  | Line | 0.14.1 | Now |
+  |---|---:|---:|
+  | Held, 1 value | 580 ns, 640 B | 108 ns, 0 B |
+  | Written, 2 values, recorder on | 662 ns, 744 B | 80 ns, 0 B |
+
+  A logger with 200 slots reserves approximately 120 KB at the start.
+- Lines that carry an object, a scope or a tenant still build a full event. That
+  keeps destructuring rules, scope values and the tenant on replayed lines.
+- A pipeline with enrichers, custom decorators, async logging, batching or
+  filters also builds full events, as before.
+
+### Fixed
+
+- `WithFastAsyncSink()` together with `WithFlightRecorder()` wrote debug lines at
+  once. The recorder now holds them.
+
 ## [0.14.1] — 2026-12-28
 
 ### Fixed

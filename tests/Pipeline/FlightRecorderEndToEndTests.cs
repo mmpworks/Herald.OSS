@@ -7,7 +7,9 @@ using System.Threading;
 using System.Threading.Tasks;
 using MMP.Herald.Configuration;
 using MMP.Herald.Events;
+using MMP.Herald.OSS.Tests.TestSupport;
 using MMP.Herald.Pipeline;
+using MMP.Herald.Pipeline.Kernel;
 using MMP.Herald.Quick;
 using Xunit;
 
@@ -21,9 +23,14 @@ namespace MMP.Herald.OSS.Tests.Pipeline;
 /// the trigger. A count taken only after the trigger cannot tell a working
 /// recorder from a pipeline that has debug logging switched on.
 /// </summary>
-public sealed class FlightRecorderEndToEndTests
+public class FlightRecorderEndToEndTests
 {
-    private sealed class Capture : ILogger
+    // A plain ILogger sink keeps the pipeline on the decorator chain. The
+    // derived class below runs every test again on the kernel route.
+    private protected virtual Capture NewSink() => new();
+    private protected virtual QuickLogBuilder Attach(QuickLogBuilder builder, Capture sink) => builder.WithBridge(sink);
+
+    private protected class Capture : ILogger
     {
         public ConcurrentQueue<LogEvent> Events { get; } = new();
         public string[] Lines => Events.Select(e => e.Message).ToArray();
@@ -35,10 +42,10 @@ public sealed class FlightRecorderEndToEndTests
         }
     }
 
-    private static (StructuredLogger Log, Capture Sink) Build(Func<QuickLogBuilder, QuickLogBuilder> configure)
+    private (StructuredLogger Log, Capture Sink) Build(Func<QuickLogBuilder, QuickLogBuilder> configure)
     {
-        var sink = new Capture();
-        var result = configure(QuickLogBuilder.Create("flight-recorder-e2e").WithBridge(sink)).BuildAndCommit();
+        var sink = NewSink();
+        var result = configure(Attach(QuickLogBuilder.Create("flight-recorder-e2e"), sink)).BuildAndCommit();
         return (result.Logger, sink);
     }
 
@@ -151,9 +158,9 @@ public sealed class FlightRecorderEndToEndTests
     [Fact]
     public async Task Async_pipeline_replays_in_order()
     {
-        var sink = new Capture();
-        var result = QuickLogBuilder.Create("flight-recorder-async")
-            .WithBridge(sink)
+        var sink = NewSink();
+        var result = Attach(QuickLogBuilder.Create("flight-recorder-async"), sink)
+            
             .WithAsyncLogging()
             .WithMinimumLevel("information")
             .WithFlightRecorder()
@@ -181,9 +188,9 @@ public sealed class FlightRecorderEndToEndTests
     [Fact]
     public void Lowering_the_live_level_switch_shows_debug_events_at_once()
     {
-        var sink = new Capture();
-        var result = QuickLogBuilder.Create("flight-recorder-dynamic")
-            .WithBridge(sink).WithMinimumLevel("information").WithDynamicLevels().WithFlightRecorder()
+        var sink = NewSink();
+        var result = Attach(QuickLogBuilder.Create("flight-recorder-dynamic"), sink)
+            .WithMinimumLevel("information").WithDynamicLevels().WithFlightRecorder()
             .BuildAndCommit();
 
         result.Logger.Debug(LogCategory.App, "held");
@@ -197,10 +204,10 @@ public sealed class FlightRecorderEndToEndTests
     [Fact]
     public void Fast_level_switch_decides_what_shows_and_the_recorder_keeps_the_rest()
     {
-        var sink = new Capture();
+        var sink = NewSink();
         var level = new MMP.Herald.Levels.LogLevelSwitch(MMP.Herald.Levels.KnownLogLevels.Information);
-        var log = QuickLogBuilder.Create("flight-recorder-fast-dynamic")
-            .WithBridge(sink).WithMinimumLevel("information").WithFastDynamicLevel(level).WithFlightRecorder()
+        var log = Attach(QuickLogBuilder.Create("flight-recorder-fast-dynamic"), sink)
+            .WithMinimumLevel("information").WithFastDynamicLevel(level).WithFlightRecorder()
             .BuildAndCommit().Logger;
 
         Story(log);
@@ -238,9 +245,9 @@ public sealed class FlightRecorderEndToEndTests
     [Fact]
     public void Reload_keeps_the_recorder_working()
     {
-        var sink = new Capture();
-        QuickLogBuilder Config() => QuickLogBuilder.Create("flight-recorder-reload")
-            .WithBridge(sink).WithMinimumLevel("information").WithFlightRecorder().WithHotReload();
+        var sink = NewSink();
+        QuickLogBuilder Config() => Attach(QuickLogBuilder.Create("flight-recorder-reload"), sink)
+            .WithMinimumLevel("information").WithFlightRecorder().WithHotReload();
         var live = Config().BuildAndCommit();
         using var reload = live.HotReloadBootstrap!;
 
@@ -255,9 +262,9 @@ public sealed class FlightRecorderEndToEndTests
     [Fact]
     public void Reload_can_turn_the_recorder_on()
     {
-        var sink = new Capture();
-        QuickLogBuilder Config() => QuickLogBuilder.Create("flight-recorder-reload-on")
-            .WithBridge(sink).WithMinimumLevel("information").WithHotReload();
+        var sink = NewSink();
+        QuickLogBuilder Config() => Attach(QuickLogBuilder.Create("flight-recorder-reload-on"), sink)
+            .WithMinimumLevel("information").WithHotReload();
         var live = Config().BuildAndCommit();
         using var reload = live.HotReloadBootstrap!;
 
@@ -287,9 +294,9 @@ public sealed class FlightRecorderEndToEndTests
     [Fact]
     public void Reload_that_lowers_the_level_lets_new_events_through()
     {
-        var sink = new Capture();
-        QuickLogBuilder Config(string level) => QuickLogBuilder.Create("reload-lower")
-            .WithBridge(sink).WithMinimumLevel(level).WithHotReload();
+        var sink = NewSink();
+        QuickLogBuilder Config(string level) => Attach(QuickLogBuilder.Create("reload-lower"), sink)
+            .WithMinimumLevel(level).WithHotReload();
         var live = Config("information").BuildAndCommit();
         using var reload = live.HotReloadBootstrap!;
 
@@ -323,8 +330,8 @@ public sealed class FlightRecorderEndToEndTests
     [Fact]
     public void Hot_path_logger_events_reach_the_recorder()
     {
-        var sink = new Capture();
-        var hot = QuickLogBuilder.Create("flight-recorder-hot").WithBridge(sink)
+        var sink = NewSink();
+        var hot = Attach(QuickLogBuilder.Create("flight-recorder-hot"), sink)
             .WithMinimumLevel("information").WithFlightRecorder().BuildAndCommit().CreateHotPathLogger();
 
         hot.Debug(LogCategory.App, "held");
@@ -336,9 +343,9 @@ public sealed class FlightRecorderEndToEndTests
     [Fact]
     public void Level_only_reload_also_installs_a_new_redaction_rule()
     {
-        var sink = new Capture();
-        QuickLogBuilder Config(string level) => QuickLogBuilder.Create("reload-redact")
-            .WithBridge(sink).WithMinimumLevel(level).WithDynamicLevels().WithHotReload();
+        var sink = NewSink();
+        QuickLogBuilder Config(string level) => Attach(QuickLogBuilder.Create("reload-redact"), sink)
+            .WithMinimumLevel(level).WithDynamicLevels().WithHotReload();
         var live = Config("information").BuildAndCommit();
         using var reload = live.HotReloadBootstrap!;
         reload.Reload(Config("information").ExportConfig());
@@ -352,9 +359,9 @@ public sealed class FlightRecorderEndToEndTests
     [Fact]
     public void Context_logger_made_after_a_reload_uses_the_new_level()
     {
-        var sink = new Capture();
-        QuickLogBuilder Config(string level) => QuickLogBuilder.Create("reload-context")
-            .WithBridge(sink).WithMinimumLevel(level).WithHotReload();
+        var sink = NewSink();
+        QuickLogBuilder Config(string level) => Attach(QuickLogBuilder.Create("reload-context"), sink)
+            .WithMinimumLevel(level).WithHotReload();
         var live = Config("information").BuildAndCommit();
         using var reload = live.HotReloadBootstrap!;
         reload.Reload(Config("debug").ExportConfig());
@@ -363,5 +370,34 @@ public sealed class FlightRecorderEndToEndTests
             .Debug(LogCategory.App, "seen");
 
         Assert.Equal(["seen"], sink.Lines);
+    }
+}
+
+/// <summary>The same behaviour on the kernel route, which holds lines without building events.</summary>
+public sealed class FlightRecorderKernelRouteTests : FlightRecorderEndToEndTests
+{
+    private sealed class KernelCapture : Capture, IKernelSink
+    {
+        public int KernelLines;
+        public void Log(in LogEventBuffer buffer)
+        {
+            Interlocked.Increment(ref KernelLines);
+            Log(KernelBufferAdapter.MaterializeAndRender(in buffer));
+        }
+    }
+
+    private protected override Capture NewSink() => new KernelCapture();
+    private protected override QuickLogBuilder Attach(QuickLogBuilder builder, Capture sink) => builder.WithKernelTestSink(sink);
+
+    [Fact]
+    public void These_tests_really_use_the_kernel_route()
+    {
+        var sink = new KernelCapture();
+        var log = Attach(QuickLogBuilder.Create(), sink).WithMinimumLevel("information").WithFlightRecorder().BuildAndCommit().Logger;
+
+        log.Debug(LogCategory.App, "held");
+        log.Error(LogCategory.App, "boom");
+
+        Assert.Equal(2, sink.KernelLines);
     }
 }
