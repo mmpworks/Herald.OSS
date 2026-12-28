@@ -39,6 +39,10 @@ this project adheres to [Semantic Versioning](https://semver.org/).
   `Silent` or `PiiSensitive` value, as they do for `{x}`. Before, they printed
   it on a pipeline that does not use the kernel path. Structured output still
   carries the value.
+- **An enricher that replaces a property keeps the visibility tag.**
+  `UpsertProperty`, and `AddOrUpdateProperty` in a Serilog enricher, removed the
+  tag. A `Silent` or `PiiSensitive` value then showed in message text. A new
+  value on a `PiiSensitive` property becomes a string on the calling thread.
 - **`FastPathAsyncSink` turns a `PiiSensitive` value into a string on the
   calling thread.** This applies to a lazy value and to a value passed
   directly. An event without such a property allocates nothing more than
