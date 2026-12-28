@@ -189,6 +189,12 @@ public sealed class FastPathAsyncSink : ILogger, IKernelSink, IAsyncDisposable
     /// </summary>
     public string ConstructionTenant => _constructionTenant;
 
+    /// <summary>The sink the consumer forwards to.</summary>
+    internal ILogger Inner => _inner;
+
+    /// <summary>True once the consumer has finished and no event is queued.</summary>
+    internal bool IsDrained => _consumer.IsCompleted;
+
     /// <summary>
     /// Kernel-path entry. Materialise the buffer to an inline value-typed
     /// envelope on the producer's stack, enqueue, return. Zero heap on the
@@ -425,8 +431,9 @@ public sealed class FastPathAsyncSink : ILogger, IKernelSink, IAsyncDisposable
         if (_disposed) return;
         _disposed = true;
 
-        // Drain first; if it times out, fall through to cancellation so
-        // the consumer task does not pin the instance forever.
+        // Drain first; if it times out, cancel and return. Awaiting the
+        // consumer here would wait on the stuck inner sink with no limit.
+        // The token source stays undisposed because the consumer still uses it.
         if (await DrainAsync(DefaultDrainTimeout, CancellationToken.None).ConfigureAwait(false))
         {
             _cts.Dispose();
@@ -434,7 +441,5 @@ public sealed class FastPathAsyncSink : ILogger, IKernelSink, IAsyncDisposable
         }
 
         _cts.Cancel();
-        try { await _consumer.ConfigureAwait(false); } catch { }
-        _cts.Dispose();
     }
 }

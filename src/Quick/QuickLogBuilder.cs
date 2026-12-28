@@ -510,6 +510,18 @@ public sealed partial class QuickLogBuilder
             InstallFastPathAsyncSinkWrapper(bootstrapResult.Logger, accessor, asyncCapacity);
         }
 
+        // Hand the wrapper to AsyncResource, which every shutdown route
+        // disposes before the sinks. A hot-reload pipeline gets the owner even
+        // when it has no wrapper yet, because a reload can install one.
+        if (_fastAsyncSinkCapacity is not null || bootstrapResult.HotReloadBootstrap is not null)
+        {
+            bootstrapResult = bootstrapResult with
+            {
+                AsyncResource = new FastPathAsyncSinkOwner(
+                    bootstrapResult.Logger, bootstrapResult.AsyncResource)
+            };
+        }
+
         // First-dispatch announcement suppression — must land BEFORE the
         // InstallNamingPolicy call below. InstallNamingPolicy is now the
         // announcement-fire site for builder-built loggers (the multi-policy
