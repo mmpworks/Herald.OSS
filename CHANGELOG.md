@@ -40,6 +40,18 @@ this project adheres to [Semantic Versioning](https://semver.org/).
   keeps destructuring rules, scope values and the tenant on replayed lines.
 - A pipeline with enrichers, custom decorators, async logging, batching or
   filters also builds full events, as before.
+- **Dispose of a `WithFastAsyncSink` pipeline is a shutdown with a defined
+  contract.** An event logged while the queue drains is dropped and counted. An
+  event logged after dispose reaches the sinks on the caller's thread only when
+  every queue drained, and an audit sink failure there throws to the caller.
+  After a drain that timed out, later events are dropped and the first one
+  writes one line to the failure sink. `AsyncResource.DisposeAsync()` is not a
+  flush: the queue stays closed. The five-second limit covers the drain only, so
+  a sink whose own `Dispose` blocks is outside it. The first dispose of a used
+  queue writes one line with the events queued, delivered, failed, dropped by a
+  full queue, dropped during the drain and abandoned at the time-out. The line
+  goes to the failure sink when events were lost, and to `HeraldRuntimeMessages`
+  as an `Info` notice when none were. Pinned by `FastAsyncSinkDisposalReportTests`.
 
 ### Fixed
 
@@ -47,10 +59,21 @@ this project adheres to [Semantic Versioning](https://semver.org/).
   route the whole line disappeared from the console and from files. The line now
   shows a notice in place of that value. A broken template or number format keeps
   its line too.
-- **Closing a logger that uses `WithFastAsyncSink()` now waits for the queue.**
-  Lines still in the queue were lost when the sinks closed. The wait stops after
-  5 seconds, and lines still in the queue then are lost. This can happen when
-  the sink is slow, or when every thread-pool worker is busy for that long.
+- **Disposing a pipeline built with `WithFastAsyncSink` no longer loses its
+  queued events.** `AsyncResource` was null for this sink, so dispose released
+  the sinks at once and the queue died with the process. `QuickLogResult.DisposeAsync`,
+  the adapters' dispose and a direct dispose of `AsyncResource` now drain the
+  queue first and dispose the sinks after it. A stuck sink ends the wait after
+  the existing five-second drain time-out. `AsyncResource` is now also set on
+  every hot-reload pipeline, because a reload can add the async sink. Dispose
+  also drains the queues that earlier hot reloads replaced or removed; those
+  events were lost before. A reload that arrives after dispose started applies
+  without an async queue. Pinned by `FastAsyncSinkDisposalTests` and
+  `FastAsyncSinkReloadDisposalTests`.
+- **A sink that times out no longer stops `WithAsyncLogging()`.** A sink that threw
+  `OperationCanceledException`, such as an HTTP request that timed out, ended the
+  queue's reader for good. The event is now reported to the failure sink and the
+  queue goes on.
 - `WithFastAsyncSink()` together with `WithFlightRecorder()` wrote debug lines at
   once. The recorder now holds them.
 

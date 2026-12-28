@@ -927,8 +927,9 @@ public sealed class HotReloadableLoggingBootstrap : IDisposable
             // through the janitor so every reload disposal exits through
             // one shape (principal-review queue #14) — the prior inline
             // Task.Run swallowed exceptions and skipped the bounded
-            // timeout the janitor enforces.
-            var prior = _structuredLogger.InstallFastPathAsyncSink(null);
+            // timeout the janitor enforces. The slot keeps the wrapper on
+            // its list, so a dispose that starts meanwhile waits for it.
+            var prior = _structuredLogger.FastPathAsyncSinkSlot.Remove();
             if (prior is not null)
             {
                 _janitor.Schedule(prior);

@@ -123,6 +123,9 @@ public sealed class FastPathAsyncSink : ILogger, IKernelSink, IAsyncDisposable
     private long _writtenCount;
     private long _drainErrorCount;
     private Task? _disposal;
+    private readonly object _forwarding = new();
+    private readonly ExecutionContext? _constructionContext = ExecutionContext.Capture();
+    private Task? _emptied;
 
     public FastPathAsyncSink(
         ILogger inner,
@@ -162,7 +165,9 @@ public sealed class FastPathAsyncSink : ILogger, IKernelSink, IAsyncDisposable
             SingleWriter = false,
         });
         _cts = new CancellationTokenSource();
-        _consumer = Task.Run(ConsumeAsync);
+        // The token is read here: the consumer can start after a close disposed the source.
+        var token = _cts.Token;
+        _consumer = Task.Run(() => ConsumeAsync(token));
     }
 
     /// <summary>Total events successfully enqueued.</summary>
@@ -188,6 +193,24 @@ public sealed class FastPathAsyncSink : ILogger, IKernelSink, IAsyncDisposable
     /// via the failure-sink hookup.
     /// </summary>
     public string ConstructionTenant => _constructionTenant;
+
+    /// <summary>The sink the consumer forwards to.</summary>
+    internal ILogger Inner => _inner;
+
+    /// <summary>True once the consumer has finished and no event is queued.</summary>
+    internal bool IsDrained => UndeliveredCount == 0;
+
+    /// <summary>
+    /// Events still queued, plus the one a running consumer holds. Use it after
+    /// a drain: while the queue is open, an idle consumer counts as one too.
+    /// </summary>
+    internal long UndeliveredCount => Volatile.Read(ref _emptied) switch
+    {
+        null => _channel.Reader.Count + (_consumer.IsCompleted ? 0 : 1),
+        { IsCompletedSuccessfully: true } => 0,
+        // The closing thread can hold an event after the consumer has ended.
+        _ => _channel.Reader.Count + 1,
+    };
 
     /// <summary>
     /// Kernel-path entry. Materialise the buffer to an inline value-typed
@@ -227,7 +250,37 @@ public sealed class FastPathAsyncSink : ILogger, IKernelSink, IAsyncDisposable
         }
     }
 
-    private async Task ConsumeAsync()
+    // Read and forward one event as a unit. At a close, the consumer and the
+    // closing thread both call this: the lock keeps the order, and keeps the
+    // sink from getting two events at once.
+    private bool ForwardNext()
+    {
+        lock (_forwarding)
+        {
+            if (!_channel.Reader.TryRead(out var envelope)) return false;
+
+            try
+            {
+                ForwardEnvelope(envelope);
+            }
+            catch (Exception ex)
+            {
+                // L5 of the async-sink cross-tenant PII fix (0.10.2):
+                // structured fail-loud, never drop. We DO NOT re-throw
+                // (would starve the sink) and we DO NOT include the
+                // envelope's original properties in the failure event
+                // (no PII propagation through the error path). The
+                // diagnostic carries the envelope's GenSource (audit
+                // context) + the exception type, nothing else.
+                Interlocked.Increment(ref _drainErrorCount);
+                ReportDrainForwardError(envelope, ex);
+            }
+
+            return true;
+        }
+    }
+
+    private async Task ConsumeAsync(CancellationToken cancellationToken)
     {
         // L3 of the async-sink cross-tenant PII fix (0.10.2): assert the
         // drain thread's ambient tenant matches the construction-time
@@ -245,24 +298,9 @@ public sealed class FastPathAsyncSink : ILogger, IKernelSink, IAsyncDisposable
 
         try
         {
-            await foreach (var envelope in _channel.Reader.ReadAllAsync(_cts.Token).ConfigureAwait(false))
+            while (await _channel.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false))
             {
-                try
-                {
-                    ForwardEnvelope(envelope);
-                }
-                catch (Exception ex)
-                {
-                    // L5 of the async-sink cross-tenant PII fix (0.10.2):
-                    // structured fail-loud, never drop. We DO NOT re-throw
-                    // (would starve the sink) and we DO NOT include the
-                    // envelope's original properties in the failure event
-                    // (no PII propagation through the error path). The
-                    // diagnostic carries the envelope's GenSource (audit
-                    // context) + the exception type, nothing else.
-                    Interlocked.Increment(ref _drainErrorCount);
-                    ReportDrainForwardError(envelope, ex);
-                }
+                while (ForwardNext()) { }
             }
         }
         catch (OperationCanceledException)
@@ -402,14 +440,25 @@ public sealed class FastPathAsyncSink : ILogger, IKernelSink, IAsyncDisposable
         // thread, any number of times.
         _channel.Writer.TryComplete();
 
+        var emptied = StartEmptying();
         try
         {
-            await _consumer.WaitAsync(timeout, cancellationToken).ConfigureAwait(false);
+            await emptied.WaitAsync(timeout, cancellationToken).ConfigureAwait(false);
             return true;
         }
         catch (TimeoutException)
         {
-            return false;
+            // A busy pool can deliver the time-out late, after the work ended.
+            return emptied.IsCompletedSuccessfully;
+        }
+    }
+
+    private Task StartEmptying()
+    {
+        lock (_channel)
+        {
+            return _emptied ??= ClosingThread.Run(
+                _constructionContext, () => { while (ForwardNext()) { } }, _consumer);
         }
     }
 
@@ -433,7 +482,8 @@ public sealed class FastPathAsyncSink : ILogger, IKernelSink, IAsyncDisposable
         // the consumer task does not pin the instance forever.
         if (await DrainAsync(DefaultDrainTimeout, CancellationToken.None).ConfigureAwait(false))
         {
-            _cts.Dispose();
+            // The consumer may still wait for a worker, only to find the queue empty.
+            if (_consumer.IsCompleted) _cts.Dispose();
             return;
         }
 

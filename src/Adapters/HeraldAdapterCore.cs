@@ -108,12 +108,8 @@ internal sealed class HeraldAdapterCore : IDisposable, IAsyncDisposable
 
         var bootstrap = buildResult.BootstrapResult;
 
-        // The fast async queue sits in front of the sinks, so it empties first.
         Action onDispose = () =>
         {
-            if (buildResult.Logger.FastPathAsyncSinkOrNull is { } fastAsyncSink)
-                fastAsyncSink.DisposeAsync().AsTask().GetAwaiter().GetResult();
-
             if (bootstrap.AsyncResource is { } asyncResource)
                 asyncResource.DisposeAsync().AsTask().GetAwaiter().GetResult();
 
@@ -122,9 +118,6 @@ internal sealed class HeraldAdapterCore : IDisposable, IAsyncDisposable
 
         Func<ValueTask> onDisposeAsync = async () =>
         {
-            if (buildResult.Logger.FastPathAsyncSinkOrNull is { } fastAsyncSink)
-                await fastAsyncSink.DisposeAsync().ConfigureAwait(false);
-
             if (bootstrap.AsyncResource is { } asyncResource)
                 await asyncResource.DisposeAsync().ConfigureAwait(false);
 
