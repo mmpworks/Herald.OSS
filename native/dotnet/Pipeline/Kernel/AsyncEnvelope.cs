@@ -18,9 +18,10 @@ namespace MMP.Herald.Pipeline.Kernel;
 // An envelope keeps the shape the producer used. Compact slots stay compact, so
 // a scalar is never boxed. Full records stay full, so no axis is lost.
 //
-// A LogProperty.Lazy factory runs in Fill, on the producer thread, while the
-// caller's AsyncLocal, HttpContext and tenant scope still exist. This is the L1
-// layer of the async-sink cross-tenant fix.
+// Fill runs on the producer thread, while the caller's AsyncLocal, HttpContext
+// and tenant scope still exist. It invokes each LogProperty.Lazy factory and
+// turns each PiiSensitive value into text there. This is the L1 layer of the
+// async-sink cross-tenant fix; LogPropertyEagerResolver holds the rule.
 internal sealed class AsyncEnvelope
 {
     // Eight properties or fewer is the usual event.
@@ -56,13 +57,13 @@ internal sealed class AsyncEnvelope
         EnsureCapacity(ref _compact, compact.Length);
         compact.CopyTo(_compact);
         _compactCount = compact.Length;
-        ResolveLazy(_compact.AsSpan(0, _compactCount));
+        ResolveLazySlots(_compact.AsSpan(0, _compactCount));
 
         var full = buffer.Properties;
         EnsureCapacity(ref _full, full.Length);
         full.CopyTo(_full);
         _fullCount = full.Length;
-        ResolveLazy(_full.AsSpan(0, _fullCount));
+        LogPropertyEagerResolver.ResolveInPlace(_full.AsSpan(0, _fullCount));
     }
 
     // Chain entry. LogEvent.Properties is any list, so it is read by index.
@@ -77,7 +78,7 @@ internal sealed class AsyncEnvelope
         EnsureCapacity(ref _full, count);
         for (var i = 0; i < count; i++) _full[i] = properties[i];
         _fullCount = count;
-        ResolveLazy(_full.AsSpan(0, _fullCount));
+        LogPropertyEagerResolver.ResolveInPlace(_full.AsSpan(0, _fullCount));
     }
 
     // The buffer points at this envelope's own arrays. It is valid until Clear.
@@ -126,7 +127,8 @@ internal sealed class AsyncEnvelope
         count = 0;
     }
 
-    private static void ResolveLazy(Span<LogPropertyCompact> slots)
+    // A compact slot has no visibility, so a lazy factory is the only case.
+    private static void ResolveLazySlots(Span<LogPropertyCompact> slots)
     {
         foreach (ref var slot in slots)
         {
@@ -134,30 +136,7 @@ internal sealed class AsyncEnvelope
             // hold a delegate.
             if (slot.Kind != LogPropertyKind.Reference || slot.RefValue is not Func<object?> factory) continue;
             slot = LogPropertyCompact.From(
-                slot.Name, ResolveOnProducerThread(slot.Name, factory), slot.CaptureModeOrDefault);
-        }
-    }
-
-    private static void ResolveLazy(Span<LogProperty> properties)
-    {
-        foreach (ref var property in properties)
-        {
-            if (property.Value is not Func<object?> factory) continue;
-            property = property with { Value = ResolveOnProducerThread(property.Name, factory) };
-        }
-    }
-
-    // A factory that throws gives a fallback text; logging must not fail on a
-    // bad property.
-    private static object? ResolveOnProducerThread(string propertyName, Func<object?> factory)
-    {
-        try
-        {
-            return factory();
-        }
-        catch (Exception ex)
-        {
-            return FallbackText.LazyPropertyThrew(propertyName, ex);
+                slot.Name, LogPropertyEagerResolver.InvokeFactory(factory, slot.Name), slot.CaptureModeOrDefault);
         }
     }
 }

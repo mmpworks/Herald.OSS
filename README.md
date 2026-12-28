@@ -160,8 +160,9 @@ restating the detail.
   fix is layered: the producer resolves every `Func<object?>` value
   eagerly while the original scope is still in effect, the factory
   finalisation pass walks the property list before the immutable event
-  freezes, `LogPropertyVisibility.PiiSensitive` forces resolved PII
-  values through `.ToString()` at the producer boundary, the drain
+  freezes, a value tagged `LogPropertyVisibility.PiiSensitive` (lazy or
+  passed directly) becomes a string through `.ToString()` on the producer
+  thread before `FastPathAsyncSink` queues the event, the drain
   entry asserts the consumer thread's tenant matches the construction-
   time tenant, and a structured fail-loud diagnostic path replaces the
   prior empty catch. Full posture, threat model, and trust boundary:

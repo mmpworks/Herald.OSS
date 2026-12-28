@@ -45,15 +45,15 @@ public sealed record LogPropertyVisibility(string Value)
     /// boundary on async paths.
     ///
     /// <para>
-    /// On the async-sink path (<c>FastPathAsyncSink</c> and the
-    /// <c>LogEventFactory</c> finalisation scan), any property whose
-    /// <see cref="LogProperty.Value"/> is a <see cref="Func{T}"/> AND
-    /// whose <see cref="LogProperty.Visibility"/> is
-    /// <see cref="PiiSensitive"/> resolves via <c>.ToString()</c> on the
-    /// producer thread — closing the transitive-<c>ToString()</c>-at-
-    /// drain-thread cross-tenant vector. A regular reference value
-    /// passed to a PII-tagged property is copied as-is; only Func
-    /// factories trigger the force-to-string materialisation. See the
+    /// <c>FastPathAsyncSink</c> and the <c>LogEventFactory</c> finalisation
+    /// scan call <c>.ToString()</c> on the value on the producer thread. This
+    /// applies to every non-null value: a lazy
+    /// <see cref="Func{T}"/> result and a value passed directly. The sink
+    /// receives a string, so no <c>ToString()</c> of the value runs on the
+    /// drain thread, where the ambient tenant is a different one. A null value
+    /// stays null. If <c>ToString()</c> throws, the value is fallback text and
+    /// the logging call does not fail. An event that the full queue drops has
+    /// already paid for the <c>ToString()</c>. See the
     /// async-sink cross-tenant PII security posture
     /// (0.10.2 CHANGELOG entry) for the full threat model.
     /// </para>

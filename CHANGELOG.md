@@ -30,6 +30,10 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **`FastPathAsyncSink` turns a `PiiSensitive` value into a string on the
+  calling thread.** This applies to a lazy value and to a value passed
+  directly. An event without such a property allocates nothing more than
+  before.
 - **The async sink no longer boxes numbers at the handoff.** `FastPathAsyncSink`
   (`WithFastAsyncSink`) boxed each number on the calling thread: 24 bytes for
   `int`, `long`, `double`, `bool`, `DateTime` and `TimeSpan`, and 32 bytes for

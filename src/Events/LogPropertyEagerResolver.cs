@@ -7,13 +7,14 @@ using MMP.Herald.Templating;
 namespace MMP.Herald.Events;
 
 /// <summary>
-/// Shared eager-resolution primitive used by both
-/// <see cref="LogEventFactory"/> and <see cref="DeferredLogEventFactory"/>
-/// at the L2 layer of the async-sink cross-tenant PII fix (0.10.2).
+/// The one implementation of the rule that makes a property safe to hand to
+/// another thread. Three callers use it: <see cref="LogEventFactory"/>,
+/// <see cref="DeferredLogEventFactory"/>, and the envelope of the kernel async
+/// sink. It is a layer of the async-sink cross-tenant PII fix (0.10.2).
 ///
 /// <para>
-/// After enrichers run and before the factory freezes the immutable
-/// <see cref="LogEvent"/>, this helper walks the property list and:
+/// The caller runs it on the producer thread, before the event is queued or
+/// frozen. It walks the properties and:
 /// </para>
 /// <list type="bullet">
 ///   <item>For any property whose <see cref="LogProperty.Value"/> is a
@@ -38,36 +39,49 @@ namespace MMP.Herald.Events;
 internal static class LogPropertyEagerResolver
 {
     /// <summary>
-    /// Walk a mutable property list in place and resolve any lazy factory
-    /// values on the calling (producer) thread. PII-sensitive properties
-    /// additionally pass the resolved value through <c>.ToString()</c>.
+    /// Resolve every property of a pooled list on the calling (producer) thread.
     /// </summary>
     public static void ResolveInPlace(List<LogProperty> properties)
     {
         if (properties is null) return;
+        // By index, not over a span of the list: a factory runs caller code, and
+        // a span would go stale if that code made the list grow.
         for (var i = 0; i < properties.Count; i++)
         {
-            var p = properties[i];
-            var isPii = p.VisibilityOrDefault == LogPropertyVisibility.PiiSensitive;
-            var isLazy = p.Value is Func<object?>;
-            if (!isLazy && !isPii) continue;
-
-            var resolved = isLazy
-                ? InvokeFactory((Func<object?>)p.Value!, p.Name)
-                : p.Value;
-
-            // PII force-to-string lands on every PiiSensitive property,
-            // whether lazy or not — the contract is "no Func crosses the
-            // channel, and no PII reference rides as anything but a
-            // string." A null PII value passes through as null.
-            if (isPii && resolved is not null)
-            {
-                resolved = SafeToString(resolved, p.Name);
-            }
-
-            properties[i] = new LogProperty(
-                p.Name, resolved, p.CaptureMode, p.Format, p.Visibility);
+            var property = properties[i];
+            if (NeedsResolving(in property)) properties[i] = Resolve(in property);
         }
+    }
+
+    /// <summary>
+    /// Resolve every property of a span on the calling (producer) thread. A
+    /// property that needs no work is not written and costs no allocation.
+    /// </summary>
+    public static void ResolveInPlace(Span<LogProperty> properties)
+    {
+        foreach (ref var property in properties)
+        {
+            if (NeedsResolving(in property)) property = Resolve(in property);
+        }
+    }
+
+    private static bool NeedsResolving(in LogProperty property) =>
+        property.Value is Func<object?> || property.IsPiiSensitive;
+
+    // The contract: no Func crosses the queue, and a PiiSensitive value crosses
+    // as a string or as null, whether it was lazy or not.
+    private static LogProperty Resolve(in LogProperty property)
+    {
+        var value = property.Value is Func<object?> factory
+            ? InvokeFactory(factory, property.Name)
+            : property.Value;
+
+        if (property.IsPiiSensitive && value is not null)
+        {
+            value = SafeToString(value, property.Name);
+        }
+
+        return property with { Value = value };
     }
 
     // A value's ToString can throw; the caller's logging call must not.
@@ -83,7 +97,12 @@ internal static class LogPropertyEagerResolver
         }
     }
 
-    private static object? InvokeFactory(Func<object?> factory, string propertyName)
+    /// <summary>
+    /// Invoke a lazy factory. A factory that throws gives fallback text. The
+    /// envelope calls this for a compact slot, which can hold a factory but has
+    /// no visibility.
+    /// </summary>
+    public static object? InvokeFactory(Func<object?> factory, string propertyName)
     {
         try
         {

@@ -48,6 +48,13 @@ public readonly record struct LogProperty(
     public bool IsSilent => VisibilityOrDefault == LogPropertyVisibility.Silent;
 
     /// <summary>
+    /// True when the value must become text on the producer thread. An untagged
+    /// property answers on the null check alone.
+    /// </summary>
+    internal bool IsPiiSensitive =>
+        Visibility is not null && Visibility == LogPropertyVisibility.PiiSensitive;
+
+    /// <summary>
     /// Resolves the property value. If Value is a Func&lt;object?&gt;, invokes it.
     /// Otherwise returns Value directly. All rendering and serialization paths
     /// should use this instead of Value to support lazy evaluation.
