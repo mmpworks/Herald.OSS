@@ -1,12 +1,12 @@
 #nullable enable
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
-using System.Linq;
-using System.Threading;
 using System.Threading.Tasks;
 using FluentAssertions;
 using MMP.Herald.Events;
+using MMP.Herald.Failures;
 using MMP.Herald.Pipeline.Kernel;
 using MMP.Herald.Quick;
 using MMP.Herald.Serilog;
@@ -81,8 +81,9 @@ public sealed class FastAsyncSinkDisposalTests
         FillBehindClosedGate(sink, EventCount, line => adapter.Information(line));
 
         await AssertDrainsBeforeCompleting(sink, () => synchronous
-            ? Task.Run(adapter.Dispose)
+            ? RunOnOwnThread(adapter.Dispose)
             : adapter.DisposeAsync().AsTask());
+        sink.DeliveredWhenDisposed.Should().Be(EventCount, "the adapter closes the sink after the drain");
     }
 
     // A reload installs a new wrapper on the same logger. Dispose must drain
@@ -148,6 +149,10 @@ public sealed class FastAsyncSinkDisposalTests
             var second = Stopwatch.StartNew();
             await result.DisposeAsync();
             second.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(1), "the drain runs once");
+
+            // The sink is still stuck. A late event must not wait on it.
+            await RunOnOwnThread(() => result.Logger.Information(LogCategory.App, "late"))
+                .CompletesWithin(TimeSpan.FromSeconds(5), "a producer never blocks on a stuck sink");
         }
         finally
         {
@@ -155,10 +160,65 @@ public sealed class FastAsyncSinkDisposalTests
         }
     }
 
-    // Dispose does not close the logger. A late event still reaches a sink
-    // that accepts it, the same as on a pipeline with no async sink.
+    // Operators plan container stop limits around this number.
     [Fact]
-    public async Task An_event_logged_after_dispose_still_reaches_the_sink()
+    public void The_drain_timeout_is_five_seconds() =>
+        FastPathAsyncSink.DefaultDrainTimeout.Should().Be(TimeSpan.FromSeconds(5));
+
+    // The factory's resources can stand between the queue and the sinks.
+    [Fact]
+    public async Task The_pipeline_resource_is_disposed_once_and_after_the_drain()
+    {
+        var sink = new GatedSink();
+        var result = NewBuilder(sink).WithFastAsyncSink().BuildAndCommit();
+        var resource = new RecordingResource(() => sink.Delivered.Count);
+        var owner = new FastPathAsyncSinkOwner(result.Logger, resource);
+        LogBehindClosedGate(result, sink);
+
+        await AssertDrainsBeforeCompleting(sink, () => owner.DisposeAsync().AsTask());
+
+        resource.DeliveredAtEachDispose.Should().Equal(EventCount);
+    }
+
+    [Fact]
+    public async Task A_second_dispose_completes_and_reports_nothing()
+    {
+        var sink = new GatedSink();
+        sink.OpenGate();
+        var result = NewBuilder(sink).WithFastAsyncSink().BuildAndCommit();
+        result.Logger.Information(LogCategory.App, "line 1");
+        await result.DisposeAsync();
+
+        await result.AsyncResource!.Invoking(r => r.DisposeAsync().AsTask()).Should().NotThrowAsync();
+        await result.DisposeAsync();
+
+        ((DiagnosticLogFailureSink)result.FailureSink).GetEntries().Should().BeEmpty();
+    }
+
+    // A reload can swap the kernel while dispose waits. Its choice stands.
+    [Fact]
+    public async Task A_kernel_installed_during_the_drain_is_left_alone()
+    {
+        var sink = new GatedSink();
+        var other = new GatedSink();
+        other.OpenGate();
+        var result = NewBuilder(sink).WithFastAsyncSink().BuildAndCommit();
+        LogBehindClosedGate(result, sink);
+
+        var dispose = result.DisposeAsync().AsTask();
+        result.Logger.SwapKernel(KernelCompiler.CompileFanOut(new MMP.Herald.ILogger[] { other }));
+        sink.OpenGate();
+        await dispose.CompletesWithin(SchedulingBudget, "the gate is open");
+        result.Logger.Information(LogCategory.App, "late");
+
+        other.Delivered.Should().Equal("late");
+        sink.Delivered.Should().Equal(Lines(EventCount));
+    }
+
+    // After dispose the logger is synchronous: the event is in the sink when
+    // the call returns, the same as on a pipeline with no async sink.
+    [Fact]
+    public async Task An_event_logged_after_dispose_reaches_the_sink_on_the_callers_thread()
     {
         var sink = new GatedSink();
         sink.OpenGate();
@@ -168,7 +228,19 @@ public sealed class FastAsyncSinkDisposalTests
 
         result.Logger.Information(LogCategory.App, "after");
 
-        SpinWait.SpinUntil(() => sink.Delivered.Contains("after"), SchedulingBudget).Should().BeTrue();
+        sink.ThreadThatDelivered("after").Should().Be(Environment.CurrentManagedThreadId);
+    }
+
+    [Fact]
+    public async Task An_audit_failure_after_dispose_throws_to_the_caller()
+    {
+        var sink = new GatedSink { ThrowOn = "rejected", IsAudit = true };
+        sink.OpenGate();
+        var result = NewBuilder(sink).WithFastAsyncSink().BuildAndCommit();
+        await result.DisposeAsync();
+
+        result.Logger.Invoking(l => l.Information(LogCategory.App, "rejected"))
+            .Should().Throw<AuditLogFailureException>();
     }
 
     // ---------- helpers ----------
@@ -185,11 +257,22 @@ public sealed class FastAsyncSinkDisposalTests
         {
             sink.OpenGate();
         }
-        await dispose;
+        await dispose.CompletesWithin(SchedulingBudget, "the gate is open");
 
         // Read the count first: it is what the caller sees when dispose returns.
         var delivered = sink.Delivered;
         returnedEarly.Should().BeFalse("every event was still queued behind the closed gate");
         delivered.Should().Equal(Lines(EventCount));
+    }
+
+    private sealed class RecordingResource(Func<int> delivered) : IAsyncDisposable
+    {
+        public List<int> DeliveredAtEachDispose { get; } = [];
+
+        public ValueTask DisposeAsync()
+        {
+            DeliveredAtEachDispose.Add(delivered());
+            return default;
+        }
     }
 }

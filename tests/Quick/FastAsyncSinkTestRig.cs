@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using FluentAssertions;
 using MMP.Herald.Configuration.Runtime;
 using MMP.Herald.Events;
+using MMP.Herald.Failures;
 using MMP.Herald.Levels;
 using MMP.Herald.Output.Rendering;
 using MMP.Herald.Pipeline.Kernel;
@@ -58,6 +59,24 @@ internal static class FastAsyncSinkTestRig
         foreach (var line in Lines(count).Skip(1)) log(line);
     }
 
+    // A dedicated thread, because a busy pool can delay Task.Run past the
+    // pending window and make a missing drain look like a wait. The returned
+    // task exists only once the thread runs.
+    public static Task RunOnOwnThread(Action action)
+    {
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = new ManualResetEventSlim(false);
+        new Thread(() =>
+        {
+            started.Set();
+            try { action(); completion.SetResult(); }
+            catch (Exception exception) { completion.SetException(exception); }
+        })
+        { IsBackground = true }.Start();
+        started.Wait(SchedulingBudget).Should().BeTrue("the thread must be running before the test looks at it");
+        return completion.Task;
+    }
+
     public static async Task CompletesWithin(this Task task, TimeSpan limit, string because)
     {
         (await Task.WhenAny(task, Task.Delay(limit))).Should().BeSameAs(task, because);
@@ -85,6 +104,9 @@ internal sealed class GatedSink : MMP.Herald.ILogger, IKernelSink, IDisposable
 
     /// <summary>The line the sink rejects with an exception.</summary>
     public string? ThrowOn { get; init; }
+
+    /// <summary>Throw as an audit sink does, so the failure passes through the composite.</summary>
+    public bool IsAudit { get; init; }
 
     public IReadOnlyList<string> Delivered
     {
@@ -119,8 +141,14 @@ internal sealed class GatedSink : MMP.Herald.ILogger, IKernelSink, IDisposable
         if (!_gate.Wait(FastAsyncSinkTestRig.SchedulingBudget)) return;
         // The kernel path leaves Message empty, so read the template.
         var line = logEvent.MessageTemplate;
-        if (line == ThrowOn) throw new InvalidOperationException("sink rejected the line");
+        if (line == ThrowOn) throw Rejection(logEvent);
         lock (_delivered) _delivered.Add((line, Environment.CurrentManagedThreadId));
+    }
+
+    private Exception Rejection(LogEvent logEvent)
+    {
+        var cause = new InvalidOperationException("sink rejected the line");
+        return IsAudit ? new AuditLogFailureException(nameof(GatedSink), logEvent, cause) : cause;
     }
 
     // Records state and leaves the gate usable: a sink that is disposed
