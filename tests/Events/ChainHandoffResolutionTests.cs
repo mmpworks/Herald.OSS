@@ -14,9 +14,13 @@ using MMP.Herald.OSS.Tests.TestSupport;
 using MMP.Herald.Pipeline;
 using MMP.Herald.Predicates;
 using MMP.Herald.Quick;
+using MMP.Herald.Serilog.Core;
+using MMP.Herald.Serilog.Enrichers;
+using MMP.Herald.Serilog.Events;
 using MMP.Herald.Templating;
 using MMP.Herald.Time;
 using Xunit;
+using LogEvent = MMP.Herald.Events.LogEvent;
 
 namespace MMP.Herald.OSS.Tests.Events;
 
@@ -45,6 +49,7 @@ public sealed class ChainHandoffResolutionTests
     private static readonly Dictionary<string, Func<QuickLogBuilder, QuickLogBuilder>> Handoffs = new()
     {
         ["async"] = static b => b.WithAsyncLogging(),
+        ["async-deferred"] = static b => b.WithAsyncLogging(deferRendering: true),
         ["batching"] = static b => b.WithBatching(maxBatchSize: 100, maxBatchDelayMs: 50),
         ["post-filtering"] = static b => b.WithPostFiltering(
             new PredicateSpec.False(), new PredicateSpec.True(), new PredicateSpec.True(),
@@ -101,6 +106,76 @@ public sealed class ChainHandoffResolutionTests
 
         card.FactoryCalls.Should().Equal(OnCaller);
         received.Value.Should().Be(CallerText);
+    }
+
+    // ── An enricher that replaces a tagged property ──────────────────────
+
+    // Each entry replaces "card" with a new value on the tagged property.
+    private static readonly Dictionary<string, Func<Probe, ILogEnricher>> Replacers = new()
+    {
+        ["object"] = static card => new Replacer(card),
+        ["lazy"] = static card => new Replacer((Func<object?>)card.MakeSelf),
+        ["serilog"] = static card => new SerilogEnricherAdapter(new SerilogReplacer(card)),
+    };
+
+    public static TheoryData<string, string> ReplacerCases
+    {
+        get
+        {
+            var data = new TheoryData<string, string>();
+            foreach (var handoff in Handoffs.Keys)
+                foreach (var replacer in Replacers.Keys)
+                    data.Add(handoff, replacer);
+            return data;
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(ReplacerCases))]
+    public async Task A_replaced_tagged_value_keeps_the_tag_and_is_text_from_the_caller(string handoff, string replacer)
+    {
+        var card = new Probe();
+
+        var received = await LogThrough(handoff, withContext: false,
+            new LogProperty("card", "first", Visibility: LogPropertyVisibility.PiiSensitive),
+            Replacers[replacer](card));
+
+        received.Visibility.Should().Be(LogPropertyVisibility.PiiSensitive);
+        received.Value.Should().Be(CallerText);
+        card.TextCalls.Should().Equal(OnCaller);
+    }
+
+    [Theory]
+    [InlineData("object", false)]
+    [InlineData("object", true)]
+    [InlineData("lazy", false)]
+    [InlineData("lazy", true)]
+    [InlineData("serilog", false)]
+    [InlineData("serilog", true)]
+    public void Both_factories_resolve_a_replaced_tagged_value(string replacer, bool deferred)
+    {
+        Tenant.Value = CallerTenant;
+
+        var e = Create("Paid with [{card}]",
+            [new LogProperty("card", "first", Visibility: LogPropertyVisibility.PiiSensitive)],
+            Replacers[replacer](new Probe()), deferred);
+
+        e.Message.Should().Be(deferred ? "" : "Paid with []");
+        e.Properties.Single().Should().Be(
+            new LogProperty("card", CallerText, Visibility: LogPropertyVisibility.PiiSensitive));
+    }
+
+    [Theory]
+    [InlineData("Silent")]
+    [InlineData(null)]
+    public void A_replaced_value_keeps_any_other_visibility_and_stays_an_object(string? visibility)
+    {
+        var card = new Probe();
+        var tag = visibility is null ? null : new LogPropertyVisibility(visibility);
+
+        var e = Create("t", [new LogProperty("card", "first", Visibility: tag)], new Replacer(card));
+
+        e.Properties.Single().Should().Be(new LogProperty("card", card, Visibility: tag));
     }
 
     // ── Directly on the factory ──────────────────────────────────────────
@@ -163,19 +238,27 @@ public sealed class ChainHandoffResolutionTests
 
     private static (int Thread, string? Tenant) OnCaller => (Environment.CurrentManagedThreadId, CallerTenant);
 
-    private static LogEvent Create(string template, LogProperty[] properties) =>
-        new LogEventFactory(
-                new SystemDateTimeProvider(), new MessageTemplateParser(),
-                new AsyncLocalLogScopeProvider(), new NullLogEnricher())
-            .Create(KnownLogLevels.Information, LogCategory.App, template, properties);
+    private static LogEvent Create(
+        string template, LogProperty[] properties, ILogEnricher? enricher = null, bool deferred = false)
+    {
+        var time = new SystemDateTimeProvider();
+        var scope = new AsyncLocalLogScopeProvider();
+        enricher ??= new NullLogEnricher();
+        ILogEventFactory factory = deferred
+            ? new DeferredLogEventFactory(time, scope, enricher)
+            : new LogEventFactory(time, new MessageTemplateParser(), scope, enricher);
+        return factory.Create(KnownLogLevels.Information, LogCategory.App, template, properties);
+    }
 
     // Completes synchronously, so the assertions stay on the thread that logged.
     // The pipeline is disposed after the event arrived, without a wait for it.
-    private static ValueTask<LogProperty> LogThrough(string handoff, bool withContext, LogProperty property)
+    private static ValueTask<LogProperty> LogThrough(
+        string handoff, bool withContext, LogProperty property, ILogEnricher? enricher = null)
     {
         var sink = new GatedSink();
-        var pipeline = Handoffs[handoff](QuickLogBuilder.Create().WithBridge(sink).WithMinimumLevel("trace"))
-            .BuildAndCommit();
+        var builder = QuickLogBuilder.Create().WithBridge(sink).WithMinimumLevel("trace");
+        if (enricher is not null) builder = builder.WithEnrichers(enricher);
+        var pipeline = Handoffs[handoff](builder).BuildAndCommit();
         try
         {
             Tenant.Value = CallerTenant;
@@ -195,6 +278,17 @@ public sealed class ChainHandoffResolutionTests
             sink.Release();
             _ = pipeline.DisposeAsync().AsTask();
         }
+    }
+
+    private sealed class Replacer(object? value) : ILogEnricher
+    {
+        public void Enrich(LogEventEnrichmentContext context) => context.UpsertProperty("card", value);
+    }
+
+    private sealed class SerilogReplacer(object? value) : ILogEventEnricher
+    {
+        public void Enrich(MMP.Herald.Serilog.Events.LogEvent logEvent, ILogEventPropertyFactory propertyFactory) =>
+            logEvent.AddOrUpdateProperty(new LogEventProperty("card", new ScalarValue(value)));
     }
 
     // Records the thread and the tenant of each factory call and each ToString.
