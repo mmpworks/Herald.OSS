@@ -74,16 +74,20 @@ internal sealed class FastPathAsyncSinkOwner(
         // after the time-out.
         await Task.WhenAll(wrappers.Select(static w => w.DrainAsync().AsTask())).ConfigureAwait(false);
 
-        // A drained wrapper rejects events. Send late ones straight to the
+        // A closed wrapper rejects events. Send late ones straight to the
         // sinks, as a pipeline with no async sink does. After a timed-out drain
-        // the wrapper stays in place: a sink is stuck, and a direct call could
-        // block the caller on it.
+        // drop them instead: a sink is stuck, and a direct call could block the
+        // caller on it. Two queues can share a sink, so one stuck queue decides.
         if (wrappers.All(static w => w.IsDrained))
         {
             slot.BypassCurrent();
         }
+        else
+        {
+            slot.DropLaterEvents(() => FastPathAsyncSinkDrainReport.WriteLateDrop(failureSink));
+        }
 
-        // Counted after the bypass, because until then a wrapper drops events.
+        // Counted after the kernel change, because until then a wrapper drops events.
         return FastPathAsyncSinkDrainReport.Create(before, after: slot.Totals(), wrappers);
     }
 }

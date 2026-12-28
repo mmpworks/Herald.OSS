@@ -98,17 +98,21 @@ internal sealed class FastPathAsyncSinkSlot(KernelHolder kernelHolder)
         }
     }
 
-    /// <summary>
-    /// Send later events straight to the sinks. Does nothing when a reload has
-    /// installed another kernel since.
-    /// </summary>
-    public void BypassCurrent()
+    /// <summary>Send later events straight to the sinks, on the caller's thread.</summary>
+    public void BypassCurrent() => ReplaceCurrentKernel(static queue => queue.Inner);
+
+    /// <summary>Drop later events, and run <paramref name="onFirstDrop"/> for the first one.</summary>
+    public void DropLaterEvents(Action onFirstDrop) =>
+        ReplaceCurrentKernel(queue => new LateDropSink(queue, onFirstDrop));
+
+    // Does nothing when a reload has installed another kernel since.
+    private void ReplaceCurrentKernel(Func<FastPathAsyncSink, ILogger> target)
     {
         lock (_sync)
         {
             if (_current is null) return;
-            var direct = KernelCompiler.CompileFanOut(new[] { _current.Inner });
-            kernelHolder.TrySwap(expected: _currentKernel, next: direct);
+            var next = KernelCompiler.CompileFanOut(new[] { target(_current) });
+            kernelHolder.TrySwap(expected: _currentKernel, next);
         }
     }
 

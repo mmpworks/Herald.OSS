@@ -55,7 +55,7 @@ internal sealed record FastPathAsyncSinkDrainReport(
     {
         if (LostEvents)
         {
-            ReportLoss(failureSink);
+            ReportLoss(failureSink, Message);
         }
         else if (Queued > 0)
         {
@@ -63,18 +63,23 @@ internal sealed record FastPathAsyncSinkDrainReport(
         }
     }
 
-    private void ReportLoss(ILogFailureSink? failureSink)
+    /// <summary>The one line for events logged after a drain that timed out.</summary>
+    public static void WriteLateDrop(ILogFailureSink? failureSink) => ReportLoss(
+        failureSink,
+        "Async sink shutdown: the drain timed out, so this event was dropped. Later events are dropped without a report");
+
+    private static void ReportLoss(ILogFailureSink? failureSink, string message)
     {
         var diagnostic = new LogEvent(
             TimeUtc: DateTimeOffset.UtcNow,
             Level: KnownLogLevels.Error,
             Category: LogCategory.None,
-            MessageTemplate: Message,
-            Message: Message,
+            MessageTemplate: message,
+            Message: message,
             Properties: LogEvent.EmptyProperties,
             Context: LogEvent.EmptyContext);
-        try { failureSink?.ReportFailure(diagnostic, new InvalidOperationException(Message), Source); }
-        catch { /* the failure sink itself failed; shutdown still has sinks to close */ }
+        try { failureSink?.ReportFailure(diagnostic, new InvalidOperationException(message), Source); }
+        catch { /* the failure sink itself failed; the shutdown and the caller go on */ }
     }
 
     private string Message =>
