@@ -30,6 +30,10 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **A `PiiSensitive` value no longer appears in message text.** The message
+  renderer, the console output and the live log view leave it out, as they do
+  for `Silent`. Structured output (JSON, OTLP) still carries the value.
+  `LogProperty.IsSilent` is now true for both.
 - **`FastPathAsyncSink` turns a `PiiSensitive` value into a string on the
   calling thread.** This applies to a lazy value and to a value passed
   directly. An event without such a property allocates nothing more than
