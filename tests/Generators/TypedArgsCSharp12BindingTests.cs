@@ -163,33 +163,135 @@ public sealed class TypedArgsCSharp12BindingTests
             ("User", (object?)"ann"), ("City", (object?)"Oslo"));
     }
 
-    // ─── Interceptor: does the generated method mirror the overload? ─────
+    // ─── Declared behaviour: the calls the CHANGELOG lists ───────────────
 
     [Theory]
-    [InlineData("log.Information(\"{A} {B}\", \"a\", \"b\");")]
-    [InlineData("log.Information(LogCategory.App, \"{A} {B}\", \"a\", \"b\");")]
-    public void Generated_interceptor_has_the_parameter_list_of_the_bound_overload(string call)
+    [InlineData("log.Information(\"{A} {B}\", \"a\", (object?)user);", 2)]
+    [InlineData("object other = 1; log.Information(\"{A} {B}\", \"a\", other);", 2)]
+    [InlineData("var p = new MMP.Herald.Templating.LogProperty(\"P\", 1); log.Information(\"{A} {B}\", p, \"b\");", 2)]
+    [InlineData("log.Information<string, string>(\"{A} {B}\", \"a\", \"b\");", 2)]
+    [InlineData("log.Information(\"{A} {B}\", \"a\", \"b\", name1: \"First\");", 2)]
+    [InlineData("log.Information<string>(\"{A}\", \"a\", name1: \"UserId\");", 1)]
+    public void Call_forms_that_must_compile_bind_every_value(string call, int expectedArity)
+    {
+        AssertBinds(call, expectedArity, expectCategory: false);
+    }
+
+    [Theory]
+    // A name passed by position. The replacement is name1: "UserId".
+    [InlineData("log.Information<string>(\"{A}\", \"a\", \"UserId\");", "CS1503")]
+    [InlineData("log.Information<string, int>(\"{A} {B}\", \"a\", 1, \"UserId\");", "CS1503")]
+    // One value more than the largest overload takes.
+    [InlineData("log.Information(\"t\", 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, \"x\");", "CS1503")]
+    // An expression tree cannot omit an optional argument.
+    [InlineData("System.Linq.Expressions.Expression<System.Action> e = () => log.Information(\"t\", \"a\", \"b\");", "CS0854")]
+    [InlineData("System.Action<string, int, string?> d = log.Information<int>;", "CS0123")]
+    public void Call_forms_that_no_longer_compile_give_an_error(string call, string expectedError)
+    {
+        Compile(call).GetDiagnostics()
+            .Where(d => d.Severity == DiagnosticSeverity.Error)
+            .Select(d => d.Id).Should().Contain(expectedError);
+    }
+
+    [Theory]
+    [InlineData("log.Information(\"{A} {B}\", \"a\", default);")]
+    [InlineData("log.Information(\"{A} {B}\", \"a\", new());")]
+    public void Untyped_default_or_new_binds_to_the_guard_and_the_value_is_lost(string call)
+    {
+        // Known gap, pinned so that a change is visible. Both expressions take
+        // the type of the parameter, and the guard is the next parameter.
+        AssertBinds(call, expectedArity: 1, expectCategory: false);
+    }
+
+    [Theory]
+    [InlineData("log.Information(\"{A} {B}\", \"a\", v);")]
+    [InlineData("log.Information(LogCategory.App, \"{A} {B}\", \"a\", v);")]
+    public void Dynamic_null_value_throws_at_run_time(string call)
+    {
+        // Known break, pinned so that a decision to change it is visible. The
+        // run-time binder cannot infer a type argument from null.
+        var act = () => RunAgainstCapturingSink("dynamic? v = null; " + call);
+
+        act.Should().Throw<TargetInvocationException>()
+            .WithInnerException<Microsoft.CSharp.RuntimeBinder.RuntimeBinderException>();
+    }
+
+    [Theory]
+    [InlineData("dynamic? v = null; log.Information(\"{A} {B}\", \"a\", (object?)v);", null)]
+    [InlineData("dynamic? v = \"b\"; log.Information(\"{A} {B}\", \"a\", v);", "b")]
+    public void Dynamic_value_reaches_the_sink_when_it_has_a_type(string body, string? expected)
+    {
+        RunAgainstCapturingSink(body).Properties.Select(p => p.Value)
+            .Should().Equal("a", expected);
+    }
+
+    public static IEnumerable<object[]> LevelNames() => Levels.Select(l => new object[] { l });
+
+    [Theory]
+    [MemberData(nameof(LevelNames))]
+    public void Dictionary_followed_by_null_binds_to_the_context_overload(string level)
+    {
+        // Before the guard this bound to arity 1 and the dictionary was a value.
+        const string dictionary =
+            "new System.Collections.Generic.Dictionary<string, object?> { [\"k\"] = 1 }";
+        var call = $"log.{level}(LogCategory.App, \"t\", {dictionary}, null);";
+        var compilation = Compile(call);
+        Errors(compilation).Should().BeEmpty();
+
+        var bound = BoundOverload(compilation, call);
+
+        bound.IsGenericMethod.Should().BeFalse();
+        bound.Parameters[2].Name.Should().Be("context");
+
+        var logged = RunAgainstCapturingSink(call);
+        logged.Properties.Should().BeEmpty();
+        logged.Context.Should().ContainKey("k");
+
+        AssertBinds($"log.{level}(LogCategory.App, \"t\", arg1: {dictionary});", 1, expectCategory: true);
+    }
+
+    // ─── Interceptor: does the generated method mirror the overload? ─────
+
+    public static IEnumerable<object[]> InterceptedArityAndForm() =>
+        from arity in new[] { 1, 2, 8, 16 }
+        from withCategory in new[] { false, true }
+        select new object[] { arity, withCategory };
+
+    [Theory]
+    [MemberData(nameof(InterceptedArityAndForm))]
+    public void Generated_interceptor_has_the_parameter_list_of_the_bound_overload(int arity, bool withCategory)
     {
         // The compiler requires equal parameter types. The generator skips a
         // call whose parameter count it does not know, so a mismatch there is
         // silent. The pinned Roslyn cannot emit a generic interceptor (CS9148),
         // so this test compares signatures. Interceptor.SmokeTests runs one.
+        var category = withCategory ? "LogCategory.App, " : string.Empty;
+        var call = $"log.Information({category}\"text\", {AllStrings(arity)});";
         var caller = Compile(call);
         var bound = BoundOverload(caller, call).OriginalDefinition;
 
-        CSharpGeneratorDriver
-            .Create(new[] { new InterceptorGenerator().AsSourceGenerator() }, parseOptions: ParseOptions)
-            .RunGeneratorsAndUpdateCompilation(caller, out var updated, out _);
+        var updated = RunInterceptorGenerator(caller);
 
         Errors(updated).Should().BeEmpty("the generated interceptor must compile at C# 12");
-        var interceptor = updated
-            .GetSymbolsWithName("Intercepted_0", SymbolFilter.Member)
-            .OfType<IMethodSymbol>()
+        var interceptor = InterceptorsIn(updated)
             .Should().ContainSingle("the generator must intercept the call").Subject;
 
-        interceptor.Arity.Should().Be(2);
+        interceptor.Arity.Should().Be(arity);
         interceptor.Parameters.Skip(1).Select(p => p.Type.ToDisplayString())
             .Should().Equal(bound.Parameters.Select(p => p.Type.ToDisplayString()));
+    }
+
+    [Theory]
+    [InlineData("log.Information(\"no holes\", user, default, \"UserId\");")]
+    [InlineData("log.Information(LogCategory.App, \"no holes\", user, default, \"UserId\");")]
+    [InlineData("log.Information(\"no holes\", user, name1: \"UserId\");")]
+    public void Call_with_an_explicit_name_is_not_intercepted(string call)
+    {
+        // An interceptor bakes the names in at compile time and ignores an
+        // explicit name. Such a call must stay on the run-time path.
+        InterceptorsIn(RunInterceptorGenerator(Compile(call))).Should().BeEmpty();
+
+        RunAgainstCapturingSink(call).Properties.Single().Name.Should().Be("UserId");
     }
 
     // ─── Harness ─────────────────────────────────────────────────────────
@@ -219,6 +321,19 @@ public sealed class TypedArgsCSharp12BindingTests
         bound.Should().NotBeNull($"`{call}` must bind to one overload");
         return bound!;
     }
+
+    private static Compilation RunInterceptorGenerator(CSharpCompilation caller)
+    {
+        CSharpGeneratorDriver
+            .Create(new[] { new InterceptorGenerator().AsSourceGenerator() }, parseOptions: ParseOptions)
+            .RunGeneratorsAndUpdateCompilation(caller, out var updated, out _);
+        return updated;
+    }
+
+    private static IEnumerable<IMethodSymbol> InterceptorsIn(Compilation compilation) =>
+        compilation
+            .GetSymbolsWithName(n => n.StartsWith("Intercepted_", StringComparison.Ordinal), SymbolFilter.Member)
+            .OfType<IMethodSymbol>();
 
     private static LogEvent RunAgainstCapturingSink(string body)
     {
