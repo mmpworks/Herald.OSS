@@ -38,6 +38,13 @@
 //       The category-less family passes LogCategory.None to the dispatcher;
 //       the category-bearing family takes LogCategory as the first parameter
 //       and forwards it to the dispatcher.
+//     - 160 fallback overloads, one per typed overload, with `object?` values
+//       and [OverloadResolutionPriority(-1)]. They take a null that has no
+//       type: a bare `null`, or a `dynamic` value that is null at run time.
+//       No type argument can be inferred from such a null, so no generic
+//       overload applies. On C# 12, which ignores the priority, a call whose
+//       values all have the static type `object` also binds to a fallback.
+//       The values are references there, so nothing is boxed.
 //     - 5 private dispatchers DispatchTypedN where N ∈ {1, 2, 4, 8, 16},
 //       each routing the matching span back through LogCompact() with the
 //       category the caller supplied.
@@ -74,6 +81,10 @@ public sealed class TypedArgsOverloadGenerator : IIncrementalGenerator
     {
         "Verbose", "Debug", "Information", "Warning", "Error",
     };
+
+    // Below the default priority of 0, so a fallback never wins against another
+    // applicable overload on C# 13 and later.
+    private const int FallbackPriority = -1;
 
     // After Task 4 the method names ARE the KnownLogLevels member names,
     // so this mapping is identity for all current levels. Kept as a
@@ -139,14 +150,16 @@ public sealed class TypedArgsOverloadGenerator : IIncrementalGenerator
             sb.AppendLine();
             for (var arity = 1; arity <= MaxArity; arity++)
             {
-                EmitOverload(sb, level, arity, withCategory: false);
+                EmitOverload(sb, level, arity, withCategory: false, objectValues: false);
+                EmitOverload(sb, level, arity, withCategory: false, objectValues: true);
             }
 
             sb.Append("    // ── ").Append(level).Append(" (category-bearing)").AppendLine(" ──");
             sb.AppendLine();
             for (var arity = 1; arity <= MaxArity; arity++)
             {
-                EmitOverload(sb, level, arity, withCategory: true);
+                EmitOverload(sb, level, arity, withCategory: true, objectValues: false);
+                EmitOverload(sb, level, arity, withCategory: true, objectValues: true);
             }
         }
 
@@ -161,21 +174,24 @@ public sealed class TypedArgsOverloadGenerator : IIncrementalGenerator
         sb.AppendLine("}");
     }
 
-    private static void EmitOverload(StringBuilder sb, string level, int arity, bool withCategory)
+    private static void EmitOverload(
+        StringBuilder sb, string level, int arity, bool withCategory, bool objectValues)
     {
         // Inline the buffer-fill into each public overload so the JIT
         // can specialize per-T-set and hit LogPropertyCompact.From<T>'s
         // primitive arms without going through an object?-typed
         // dispatcher (which would force boxing at the parameter
         // boundary, defeating the typed slot).
-        var typeArgs = JoinT(arity);                                   // T1, T2, ...
-        var argsDecl = string.Join(", ",
-            EnumerateArgs(arity, i => $"T{i} arg{i}"));                // T1 arg1, T2 arg2, ...
+        // The fallback shares the body: From<object> stores the reference.
+        var typeParameters = objectValues ? "" : $"<{JoinT(arity)}>";  // <T1, T2, ...>
+        var argsDecl = string.Join(", ", EnumerateArgs(arity,          // T1 arg1, T2 arg2, ...
+            i => objectValues ? $"object? arg{i}" : $"T{i} arg{i}"));
+        var priority = objectValues ? FallbackPriority : arity;
         var bufferSize = BufferSizeFor(arity);
 
         sb.AppendLine("    [MethodImpl(MethodImplOptions.AggressiveInlining)]");
-        sb.Append("    [OverloadResolutionPriority(").Append(arity).AppendLine(")]");
-        sb.Append("    public void ").Append(level).Append('<').Append(typeArgs).AppendLine(">(");
+        sb.Append("    [OverloadResolutionPriority(").Append(priority).AppendLine(")]");
+        sb.Append("    public void ").Append(level).Append(typeParameters).AppendLine("(");
         if (withCategory)
         {
             sb.AppendLine("        LogCategory category,");
