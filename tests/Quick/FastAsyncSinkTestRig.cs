@@ -59,6 +59,9 @@ internal static class FastAsyncSinkTestRig
         for (var i = 2; i <= count; i++) log(i);
     }
 
+    public const string LateDropLine =
+        "Async sink shutdown: the drain timed out, so this event was dropped. Later events are dropped without a report";
+
     /// <summary>The shutdown lines this pipeline wrote to its failure sink.</summary>
     public static string[] ShutdownFailures(QuickLogResult result) =>
         ((DiagnosticLogFailureSink)result.FailureSink).GetEntries()

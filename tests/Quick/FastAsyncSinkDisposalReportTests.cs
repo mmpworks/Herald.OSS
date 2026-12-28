@@ -57,6 +57,25 @@ public sealed class FastAsyncSinkDisposalReportTests
         finally { sink.OpenGate(); }
     }
 
+    [Fact]
+    public async Task Only_the_first_event_dropped_after_a_timed_out_drain_writes_a_line()
+    {
+        var sink = new GatedSink();
+        var result = NewBuilder(sink).WithFastAsyncSink().BuildAndCommit();
+        LogBehindClosedGate(result, sink);
+        try
+        {
+            await result.DisposeAsync().AsTask().CompletesWithin(SchedulingBudget, "a stuck sink must not hang shutdown");
+
+            result.Logger.Information(LogCategory.App, "late 1");
+            ShutdownFailures(result).Skip(1).Should().Equal(LateDropLine);
+            result.Logger.Information(LogCategory.App, "late 2");
+            ShutdownFailures(result).Skip(1).Should().Equal(LateDropLine);
+            result.Logger.FastPathAsyncSinkOrNull!.DroppedCount.Should().Be(2);
+        }
+        finally { sink.OpenGate(); }
+    }
+
     // A consumer that is not finished counts as holding one event. When it never
     // held one, the line must not say that more was abandoned than was queued.
     [Fact]

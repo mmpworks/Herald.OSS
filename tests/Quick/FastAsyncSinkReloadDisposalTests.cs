@@ -3,6 +3,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using FluentAssertions;
@@ -89,6 +90,30 @@ public sealed class FastAsyncSinkReloadDisposalTests
 
         ShutdownFailures(result).Should().Equal(
             "Async sink shutdown: 2 queued, 2 delivered, 0 failed, 1 dropped by a full queue, 0 dropped during the drain, 0 abandoned at the time-out");
+    }
+
+    // One stuck queue closes the direct route, also when the installed queue
+    // drained. The two can share a sink, and a caller must not block on it.
+    [Fact]
+    public async Task A_stuck_retired_queue_also_drops_events_for_a_healthy_sink()
+    {
+        var retired = new GatedSink();
+        var current = new GatedSink();
+        current.OpenGate();
+        var sinks = new Queue<GatedSink>([retired, current]);
+        var result = NewBuilder(sinks.Dequeue).WithHotReload().WithFastAsyncSink().BuildAndCommit();
+        LogThroughNewHotPath(result, retired);
+        result.HotReloadBootstrap!.Reload(ReloadConfig(asyncSink: true));
+
+        try
+        {
+            await result.DisposeAsync().AsTask().CompletesWithin(SchedulingBudget, "a stuck sink must not hang shutdown");
+            result.CreateHotPathLogger().Information(LogCategory.App, "late");
+
+            current.Delivered.Should().BeEmpty();
+            ShutdownFailures(result).Skip(1).Should().Equal(LateDropLine);
+        }
+        finally { retired.OpenGate(); }
     }
 
     [Fact]
