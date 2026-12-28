@@ -18,7 +18,9 @@
 //     `object?` values and priority -1. It takes a null that has no type,
 //     either a bare `null` or a `dynamic` value that is null at run time. On
 //     C# 12 a call whose values all have the static type `object` also binds
-//     to it. 160 typed overloads and 160 fallbacks come from the generator.
+//     to it. With a category, values that fit the overload with `context`
+//     and `properties` bind to that overload and not to the fallback (see
+//     NameParameterGuard). 160 typed overloads and 160 fallbacks come from the generator.
 //   - The arity → InlineArray-buffer mapping (1→Buffer1, 2→Buffer2,
 //     3-4→Buffer4, 5-8→Buffer8, 9-16→Buffer16) lives in one place rather
 //     than being repeated across 16 dispatchers.

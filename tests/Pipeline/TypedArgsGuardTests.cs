@@ -147,6 +147,19 @@ public sealed class TypedArgsGuardTests
     }
 
     [Fact]
+    public void Untyped_nulls_after_a_category_need_a_name_or_a_cast()
+    {
+        var (logger, sink) = BuildPipeline();
+
+        // Known limit: this call binds to the overload with `context`.
+        logger.Information(LogCategory.App, "{A} {B}", null, null);
+        logger.Information(LogCategory.App, "{A} {B}", arg1: null, arg2: null);
+        logger.Information(LogCategory.App, "{A} {B}", (string?)null, null);
+
+        sink.Captured.Select(e => e.Message).Should().Equal("{A} {B}", "null null", "null null");
+    }
+
+    [Fact]
     public void Single_LogProperty_is_a_property_where_the_span_overload_exists()
     {
         var (logger, sink) = BuildPipeline();

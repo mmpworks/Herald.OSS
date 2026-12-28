@@ -21,6 +21,19 @@ namespace MMP.Herald.Pipeline;
 /// <para>
 /// To set a property name by hand, use a named argument: <c>name1: "UserId"</c>.
 /// </para>
+///
+/// <para>
+/// Two kinds of call still lose a value with no diagnostic:
+/// </para>
+/// <list type="bullet">
+///   <item>An untyped <c>default</c> or <c>new()</c> directly after the values
+///   converts to this type. Write the type: <c>default(string)</c>.</item>
+///   <item>After a <c>LogCategory</c>, values that fit the overload with
+///   <c>context</c> and <c>properties</c> bind to that overload. Examples are
+///   one to four untyped <c>null</c> values, and two untyped <c>null</c> values
+///   followed by a string. Name the values, <c>arg1: null, arg2: null</c>, or
+///   cast the first one, <c>(string?)null</c>.</item>
+/// </list>
 /// </summary>
 [EditorBrowsable(EditorBrowsableState.Never)]
 public readonly struct NameParameterGuard

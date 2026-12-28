@@ -279,9 +279,7 @@ public sealed class TypedArgsCSharp12BindingTests
     [Fact]
     public void Untyped_default_value_does_not_reach_the_sink()
     {
-        // The run-time side of the same known gap. The template is unique to
-        // this test: the call caches one name for it, and the name cache is
-        // process-wide and has no arity in its key.
+        // The run-time side of the same known gap.
         var logged = RunAgainstCapturingSink(
             "log.Information(\"{OnlyHere} {Lost}\", \"a\", default);");
 
@@ -307,6 +305,61 @@ public sealed class TypedArgsCSharp12BindingTests
 
         logged.Properties.Select(p => (p.Name, p.Value)).Should().Equal(("A", first), ("B", second));
         logged.Message.Should().Be($"{first ?? "null"} {second ?? "null"}");
+    }
+
+    // With a category, these values fit (context, properties, callerMember,
+    // callerFile, callerLine) of the overload with `context`.
+    [Theory]
+    [InlineData("null")]
+    [InlineData("null, null")]
+    [InlineData("null, null, null")]
+    [InlineData("null, null, null, null")]
+    [InlineData("null, null, \"x\"")]
+    [InlineData("null, null, \"x\", \"y\"")]
+    [InlineData("null, null, \"x\", \"y\", 5")]
+    [InlineData("default")]
+    [InlineData("null, default")]
+    [InlineData("default, null")]
+    [InlineData("v")]
+    [InlineData("null, v")]
+    public void Values_after_a_category_that_fit_the_context_overload_are_lost(string values)
+    {
+        // Known limit, pinned so that a change is visible.
+        var logged = RunAgainstCapturingSink(
+            $"dynamic? v = null; log.Information(LogCategory.App, \"{{A}}\", {values});");
+
+        logged.Properties.Should().BeEmpty();
+        logged.Message.Should().Be("{A}");
+    }
+
+    [Fact]
+    public void Two_untyped_defaults_after_a_category_are_lost()
+    {
+        // Known limit. The build for .NET 9 and later has an overload that takes
+        // LogProperty values, and this call can bind to it. The event then
+        // has two properties without a name.
+        const string call = "log.Information(LogCategory.App, \"{A} {B}\", default, default);";
+
+        BoundOverload(Compile(call), call).Parameters.Select(p => p.Name)
+            .Should().NotContain("arg1", "the call does not bind to a typed overload");
+    }
+
+    // The ways to log these values. The CHANGELOG names both.
+    [Theory]
+    [InlineData("arg1: null", new object?[] { null })]
+    [InlineData("arg1: v", new object?[] { null })]
+    [InlineData("arg1: null, arg2: null", new object?[] { null, null })]
+    [InlineData("arg1: null, arg2: null, arg3: \"x\"", new object?[] { null, null, "x" })]
+    [InlineData("arg1: default, arg2: default", new object?[] { null, null })]
+    [InlineData("(string?)null", new object?[] { null })]
+    [InlineData("(string?)null, null", new object?[] { null, null })]
+    [InlineData("(string?)null, null, \"x\"", new object?[] { null, null, "x" })]
+    [InlineData("(object?)v, v", new object?[] { null, null })]
+    [InlineData("null, null, null, null, null", new object?[] { null, null, null, null, null })]
+    public void Null_values_after_a_category_reach_the_sink_when_named_or_cast(string values, object?[] expected)
+    {
+        RunAgainstCapturingSink($"dynamic? v = null; log.Information(LogCategory.App, \"{{A}}\", {values});")
+            .Properties.Select(p => p.Value).Should().Equal(expected);
     }
 
     [Theory]
