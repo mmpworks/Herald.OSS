@@ -16,9 +16,17 @@ this project adheres to [Semantic Versioning](https://semver.org/).
   - What to do: read the span that is not empty, or call `buffer.ToLogEvent()`.
     A sink that derives from `HeraldSinkBase` and keeps the default
     implementation needs no change.
-- **`Utf8JsonFormatter` output on the async route now matches the sync route.** A
-  number is written as a number (`"value":42`). Before, it was a quoted string
-  with a `capture_mode` field.
+- **JSON output on the async route now matches the sync route.** This applies
+  to each property of a typed call, strings included.
+  - `JsonFormatter` (the JSON file sink) writes `"count":{"value":"5"}`. Before,
+    it wrote `"count":{"value":"5","capture_mode":"Default"}`. The
+    `capture_mode` field is no longer written, also for `Destructure` and
+    `Stringify`.
+  - `Utf8JsonFormatter`, when a sink gives it the buffer, writes a number as a
+    number (`"value":42`). Before, it wrote a quoted string with a
+    `capture_mode` field.
+  - Who is affected: a log query that reads `capture_mode` from JSON written
+    behind `WithFastAsyncSink`. The query matches nothing and gives no error.
 
 ### Fixed
 
@@ -31,8 +39,9 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 - **`SafeCompositeLogger` no longer allocates an enumerator on its kernel
   path.** The enumerator cost 40 bytes for each event.
 - **The queue now carries a reference to a reused envelope.** Each sink keeps as
-  many spare envelopes as its deepest queue has needed: about 450 bytes each, at
-  most the queue capacity.
+  many spare envelopes as its deepest queue has needed, at most the queue
+  capacity. One envelope is about 0.5 KB for up to 8 properties and about
+  1.5 KB at 16 properties with both property shapes in use.
 - **A `with` copy of `LogEvent` no longer answers `GetProperty` from the
   original properties.** `LogEvent` caches a property-name index on the first
   `GetProperty` or `HasProperty` call. The compiler-generated copy constructor
