@@ -100,6 +100,14 @@ public sealed partial class QuickLogBuilder
     /// stay on the legacy path until a separate experiment validates
     /// that shape.
     /// </para>
+    ///
+    /// <para>
+    /// A property keeps its visibility tag. The compact form of a typed-argument
+    /// or interpolated call has no field for a tag, so a logger with at least
+    /// one <c>Silent</c> or <c>PiiSensitive</c> property here sends those calls
+    /// down the full-property path. That allocates more for each event. A logger
+    /// with no tagged property is not affected.
+    /// </para>
     /// </summary>
     public QuickLogBuilder WithFastEnrichment(params MMP.Herald.Templating.LogProperty[] properties)
     {

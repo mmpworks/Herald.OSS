@@ -49,11 +49,21 @@ public sealed class FastPathEnricher
             var p = staticProperties[i];
             _statics[i] = p;
             _staticsCompact[i] = new LogPropertyCompact(p.Name, p.ResolvedValue);
+            HasTaggedStatic |= p.VisibilityOrDefault != LogPropertyVisibility.Rendered;
         }
     }
 
     /// <summary>Number of static properties this enricher appends.</summary>
     public int Count => _statics.Length;
+
+    /// <summary>
+    /// True when a static property has a visibility tag such as
+    /// <see cref="LogPropertyVisibility.Silent"/> or
+    /// <see cref="LogPropertyVisibility.PiiSensitive"/>. A compact slot cannot
+    /// carry the tag, so the logger then sends a compact call down the
+    /// <see cref="LogProperty"/> path. Decided once, here in the constructor.
+    /// </summary>
+    internal bool HasTaggedStatic { get; }
 
     // ── LogProperty path ─────────────────────────────────────────────
 
@@ -85,6 +95,8 @@ public sealed class FastPathEnricher
     /// Apply enrichment to a span of <see cref="LogPropertyCompact"/>.
     /// Same shape as the legacy overload; appends pre-built compact
     /// records so the conversion runs once at construction, not per call.
+    /// The compact records carry no visibility tag. The logger does not call
+    /// this overload when a static property has one.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ReadOnlySpan<LogPropertyCompact> Apply(ReadOnlySpan<LogPropertyCompact> input)

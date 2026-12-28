@@ -55,6 +55,17 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 - **The `{Properties}` token of an output template leaves out a `PiiSensitive`
   property.** Before, a text file sink with such a template wrote its name and
   value. A `Silent` property still shows in `{Properties}`, as before.
+- **A static property from `WithFastEnrichment` keeps its visibility tag on
+  every call form.** A typed-argument, interpolated or `LogCompact` call removed
+  the tag. A `Silent` or `PiiSensitive` value then showed in message text, the
+  live log view and `{Properties}`, and with `WithFastAsyncSink` an object ran its
+  `ToString` on the drain thread.
+  - Who is affected: a logger with at least one tagged static property. Those
+    calls now build full properties, which allocates more for each event, and a
+    kernel sink gets them in `Properties` and not in `CompactProperties`. A lazy
+    static value on such a logger now runs for each event on those calls, as it
+    does on a call with a property list.
+  - A logger with no tagged static property is not affected.
 - **An enricher that replaces a property keeps the visibility tag.**
   `UpsertProperty`, and `AddOrUpdateProperty` in a Serilog enricher, removed the
   tag. A `Silent` or `PiiSensitive` value then showed in message text. A new

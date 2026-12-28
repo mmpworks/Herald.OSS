@@ -594,7 +594,8 @@ public sealed partial class StructuredLogger : ILogger, IComponentMetadata, IInt
     /// <summary>
     /// Log with a span of compact-struct properties. The kernel fast path
     /// dispatches the span directly; the chain path inflates to a
-    /// LogProperty[] at the boundary (the chain needs the legacy type).
+    /// LogProperty[] at the boundary (the chain needs the legacy type). A
+    /// logger with a tagged fast-enrichment property inflates as well.
     /// </summary>
     public void LogCompact(
         LogLevel level,
@@ -604,7 +605,13 @@ public sealed partial class StructuredLogger : ILogger, IComponentMetadata, IInt
     {
         if (!IsEnabled(level)) return;
 
-        if (TryAcquireKernel(out var kernel))
+        // A compact slot has no field for a visibility tag. When a static
+        // enrichment property has one, this call takes the LogProperty path
+        // below, which reaches the same kernel with the tag intact. The enricher
+        // is read one time, so a hot reload cannot swap it between the check and
+        // the use.
+        var enricher = System.Threading.Volatile.Read(ref _fastEnricher);
+        if (enricher is not { HasTaggedStatic: true } && TryAcquireKernel(out var kernel))
         {
             // IsEnabled above already applied the global dynamic floor; this
             // refines it with the per-category override map for the direct-
@@ -614,7 +621,7 @@ public sealed partial class StructuredLogger : ILogger, IComponentMetadata, IInt
             LogPropertyCompact[]? redactorRental = null;
             try
             {
-                var transformedSpan = ApplyKernelTransforms(properties, out redactorRental);
+                var transformedSpan = ApplyKernelTransforms(properties, enricher, out redactorRental);
                 var buffer = new LogEventBuffer(
                     timeUtc: _dateTimeProvider!.GetUtcNow(),
                     level: level,
@@ -1232,6 +1239,7 @@ public sealed partial class StructuredLogger : ILogger, IComponentMetadata, IInt
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private ReadOnlySpan<LogPropertyCompact> ApplyKernelTransforms(
         ReadOnlySpan<LogPropertyCompact> input,
+        FastPathEnricher? enricher,
         out LogPropertyCompact[]? redactorRental)
     {
         var redactor = System.Threading.Volatile.Read(ref _fastRedactor);
@@ -1246,7 +1254,6 @@ public sealed partial class StructuredLogger : ILogger, IComponentMetadata, IInt
             span = redactor.ApplyWithRental(input, out redactorRental, out _);
         }
 
-        var enricher = System.Threading.Volatile.Read(ref _fastEnricher);
         return enricher is null ? span : enricher.Apply(span);
     }
 
