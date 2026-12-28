@@ -6,8 +6,40 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Breaking
+
+- **The typed `StructuredLogger` overloads have a new signature. Recompile
+  every assembly that calls them.** This covers `Verbose`, `Debug`,
+  `Information`, `Warning` and `Error` with 1 to 16 values, with and without a
+  `LogCategory`. Each overload has one new optional parameter,
+  `NameParameterGuard nameGuard`, between the values and the name parameters.
+  - Who is affected: an assembly compiled against an earlier version that runs
+    against this one without a rebuild. This includes a library you reference
+    that calls these methods. The symptom is a `MissingMethodException` when
+    a method that makes a typed call runs.
+  - What to do: rebuild the assembly. For a library, use a build made against
+    this version.
+  - Source changes: none for calls that pass values, and none for calls that
+    use named arguments such as `name1: "UserId"`. Three call forms now give a
+    compile error. (1) An untyped `null` as a trailing value, such as
+    `Information("{A} {B}", "a", null)`. Earlier versions accepted this call
+    and lost the value on every C# version. Write `(string?)null`. (2) A 17th
+    positional value that is a string. Earlier versions used it as a property
+    name. (3) A method group converted to a delegate that lists the name
+    parameters. Use a lambda.
+
 ### Fixed
 
+- **A trailing string value is no longer lost when the caller compiles with
+  C# 12.** C# 12 is the default for a .NET 8 project. `Information("{A} {B}",
+  "a", "b")` bound to the one-value overload, and `"b"` became the property
+  name of `"a"`. The log line read `a {B}`, and the compiler gave no warning.
+  Three or more values with two trailing strings gave error CS0121. C# 12
+  ignores `[OverloadResolutionPriority]`, which selects the overload on C# 13
+  and later. The new guard parameter accepts no string, so the call binds to
+  the overload that takes every value on each C# version. The attribute stays.
+  The typed Serilog-compat overloads are unchanged; analyzer HRLD0003 still
+  warns there. Pinned by `TypedArgsCSharp12BindingTests`.
 - **A `with` copy of `LogEvent` no longer answers `GetProperty` from the
   original properties.** `LogEvent` caches a property-name index on the first
   `GetProperty` or `HasProperty` call. The compiler-generated copy constructor
