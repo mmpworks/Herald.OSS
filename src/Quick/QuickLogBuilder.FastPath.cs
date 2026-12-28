@@ -179,8 +179,10 @@ public sealed partial class QuickLogBuilder
     /// <para>
     /// Dispose is a shutdown, not a flush. An event logged while the queue
     /// drains is dropped and counted. An event logged after it reaches the
-    /// sinks on the caller's thread, and an audit sink failure then throws to
-    /// the caller. Dispose reports lost events to the failure sink.
+    /// sinks on the caller's thread only when every queue drained, and an audit
+    /// sink failure then throws to the caller. After a drain that timed out,
+    /// later events are dropped. Dispose reports lost events to the failure
+    /// sink, and so does the first event dropped after a time-out.
     /// </para>
     /// </summary>
     public QuickLogBuilder WithFastAsyncSink(int boundedCapacity = 4096)

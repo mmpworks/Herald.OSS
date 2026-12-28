@@ -116,34 +116,40 @@ without a dispose loses them.
 What dispose does with a `WithFastAsyncSink` queue:
 
 1. **It is a shutdown, not a flush.** After `AsyncResource.DisposeAsync()`
-   the queue stays closed and logging is synchronous. Do not call it to
-   empty the queue of a pipeline you want to keep asynchronous.
+   the queue stays closed. Do not call it to empty the queue of a pipeline
+   you want to keep asynchronous.
 2. **An event logged while the queue drains is dropped and counted.**
    Stop your producers before you dispose.
-3. **An event logged after dispose goes to the sink on the caller's
-   thread.** A failure of an audit sink then throws to the caller, as on a
-   pipeline with no async sink.
+3. **An event logged after dispose goes to the sinks on the caller's
+   thread, but only when every queue drained.** A failure of an audit sink
+   then throws to the caller, as on a pipeline with no async sink.
 4. **The wait for the queue ends after five seconds.** Events still
    queued then can be lost. Later events are dropped, so a stuck sink does
-   not block your threads. The limit covers the drain only: a sink whose
-   own `Dispose` blocks can hold shutdown longer.
+   not block your threads. The first of them writes one line to
+   `QuickLogResult.FailureSink`; the others are dropped without a report.
+   The limit covers the drain only: a sink whose own `Dispose` blocks can
+   hold shutdown longer.
 5. **A hot reload does not shorten the drain.** Dispose also waits for the
    queues that earlier reloads replaced, inside the same five seconds. A
    reload that arrives after dispose started applies without an async
-   queue.
+   queue. One stuck queue is enough for rule 4, also when it is an old one.
+   If a reload has already removed the queue, logging was synchronous
+   before dispose and stays so.
 
-Each dispose that drains events writes one line:
+The first dispose of a pipeline that used its queue writes one line:
 
 ```text
-Async sink shutdown: 9 queued, 9 delivered, 0 failed, 1 dropped during the drain, 0 abandoned at the time-out
+Async sink shutdown: 5 queued, 5 delivered, 0 failed, 95 dropped by a full queue, 0 dropped during the drain, 0 abandoned at the time-out
 ```
 
-`queued` counts the events the drained queues accepted since they were
-built. `delivered` counts the events handed to the sinks; a sink that
-throws reports that failure itself. When events were lost, the line goes
-to `QuickLogResult.FailureSink` with the source
-`FastPathAsyncSink.Shutdown`. When none were lost, it is an `Info` notice
-on `HeraldRuntimeMessages`.
+The numbers count from the build of the pipeline and include the queues
+that hot reloads replaced. `failed` counts the events that at least one
+sink threw on; `delivered` counts the events that every sink took. A sink
+that catches its own error counts as one that took the event.
+
+When every number after `delivered` is zero, the line is an `Info` notice
+on `HeraldRuntimeMessages`. Any other line goes to
+`QuickLogResult.FailureSink` with the source `FastPathAsyncSink.Shutdown`.
 
 ## JSON config round-trip
 

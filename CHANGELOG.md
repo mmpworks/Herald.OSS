@@ -10,14 +10,16 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 
 - **Dispose of a `WithFastAsyncSink` pipeline is a shutdown with a defined
   contract.** An event logged while the queue drains is dropped and counted. An
-  event logged after dispose reaches the sinks on the caller's thread, and an
-  audit sink failure there throws to the caller. `AsyncResource.DisposeAsync()`
-  is not a flush: logging is synchronous after it. The five-second limit covers
-  the drain only, so a sink whose own `Dispose` blocks is outside it. Each
-  dispose that drains events writes one line with the events queued, delivered,
-  failed, dropped during the drain and abandoned at the time-out. The line goes
-  to the failure sink when events were lost, and to `HeraldRuntimeMessages` as
-  an `Info` notice when none were. Pinned by `FastAsyncSinkDisposalReportTests`.
+  event logged after dispose reaches the sinks on the caller's thread only when
+  every queue drained, and an audit sink failure there throws to the caller.
+  After a drain that timed out, later events are dropped and the first one
+  writes one line to the failure sink. `AsyncResource.DisposeAsync()` is not a
+  flush: the queue stays closed. The five-second limit covers the drain only, so
+  a sink whose own `Dispose` blocks is outside it. The first dispose of a used
+  queue writes one line with the events queued, delivered, failed, dropped by a
+  full queue, dropped during the drain and abandoned at the time-out. The line
+  goes to the failure sink when events were lost, and to `HeraldRuntimeMessages`
+  as an `Info` notice when none were. Pinned by `FastAsyncSinkDisposalReportTests`.
 
 ### Fixed
 
