@@ -1,0 +1,246 @@
+#nullable enable
+
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using FluentAssertions;
+using MMP.Herald.Enrichers;
+using MMP.Herald.Events;
+using MMP.Herald.Levels;
+using MMP.Herald.OSS.Tests.TestSupport;
+using MMP.Herald.Pipeline;
+using MMP.Herald.Predicates;
+using MMP.Herald.Quick;
+using MMP.Herald.Templating;
+using MMP.Herald.Time;
+using Xunit;
+
+namespace MMP.Herald.OSS.Tests.Events;
+
+/// <summary>
+/// The decorators that move an event to another thread (async, batching,
+/// post-filtering) carry the LogEvent as the factory built it. So the factory
+/// must resolve lazy factories and PiiSensitive values on the calling thread,
+/// also when the pipeline has no enricher, no scope and no call context.
+///
+/// <para>
+/// Each test logs as tenant-a, changes the ambient tenant, and then lets the
+/// other thread run. The sink formats what it gets, as a real sink does, so a
+/// second factory call or a late ToString is recorded with its thread and tenant.
+/// </para>
+/// </summary>
+public sealed class ChainHandoffResolutionTests
+{
+    private const string CallerTenant = "tenant-a";
+    private const string LaterTenant = "tenant-b";
+    private const string CallerText = "card of " + CallerTenant;
+
+    private static readonly AsyncLocal<string?> Tenant = new();
+
+    // ── Through the public builder, default settings ─────────────────────
+
+    private static readonly Dictionary<string, Func<QuickLogBuilder, QuickLogBuilder>> Handoffs = new()
+    {
+        ["async"] = static b => b.WithAsyncLogging(),
+        ["batching"] = static b => b.WithBatching(maxBatchSize: 100, maxBatchDelayMs: 50),
+        ["post-filtering"] = static b => b.WithPostFiltering(
+            new PredicateSpec.False(), new PredicateSpec.True(), new PredicateSpec.True(),
+            maxBatchSize: 100, maxBatchDelayMs: 50),
+    };
+
+    public static TheoryData<string, bool> HandoffCases
+    {
+        get
+        {
+            var data = new TheoryData<string, bool>();
+            foreach (var handoff in Handoffs.Keys)
+                foreach (var withContext in new[] { false, true })
+                    data.Add(handoff, withContext);
+            return data;
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(HandoffCases))]
+    public async Task A_tagged_object_becomes_text_once_on_the_caller_thread(string handoff, bool withContext)
+    {
+        var card = new Probe();
+
+        var received = await LogThrough(handoff, withContext,
+            new LogProperty("card", card, Visibility: LogPropertyVisibility.PiiSensitive));
+
+        card.TextCalls.Should().Equal(OnCaller);
+        received.Value.Should().Be(CallerText);
+        received.Visibility.Should().Be(LogPropertyVisibility.PiiSensitive);
+    }
+
+    [Theory]
+    [MemberData(nameof(HandoffCases))]
+    public async Task A_tagged_factory_runs_once_on_the_caller_thread(string handoff, bool withContext)
+    {
+        var card = new Probe();
+
+        var received = await LogThrough(handoff, withContext,
+            LogProperty.Lazy("card", card.MakeSelf, visibility: LogPropertyVisibility.PiiSensitive));
+
+        card.FactoryCalls.Should().Equal(OnCaller);
+        card.TextCalls.Should().Equal(OnCaller);
+        received.Value.Should().Be(CallerText);
+    }
+
+    [Theory]
+    [MemberData(nameof(HandoffCases))]
+    public async Task An_untagged_factory_runs_once_on_the_caller_thread(string handoff, bool withContext)
+    {
+        var card = new Probe();
+
+        var received = await LogThrough(handoff, withContext, LogProperty.Lazy("card", card.MakeText));
+
+        card.FactoryCalls.Should().Equal(OnCaller);
+        received.Value.Should().Be(CallerText);
+    }
+
+    // ── Directly on the factory ──────────────────────────────────────────
+
+    [Fact]
+    public void The_message_and_the_property_hold_one_factory_result()
+    {
+        var calls = 0;
+
+        var e = Create("n={n}", [LogProperty.Lazy("n", () => ++calls)]);
+
+        calls.Should().Be(1);
+        e.Message.Should().Be("n=1");
+        e.Properties.Single().Value.Should().Be(1);
+    }
+
+    [Fact]
+    public void The_callers_list_is_not_changed()
+    {
+        var card = new Probe();
+        Func<object?> factory = card.MakeText;
+        LogProperty[] properties =
+        [
+            new LogProperty("user", "Kaelen"),
+            LogProperty.Lazy("lazy", factory),
+            new LogProperty("card", card, Visibility: LogPropertyVisibility.PiiSensitive),
+        ];
+
+        var e = Create("t", properties);
+
+        properties[1].Value.Should().BeSameAs(factory);
+        properties[2].Value.Should().BeSameAs(card);
+        e.Properties.Select(static p => p.Name).Should().Equal("user", "lazy", "card");
+        e.Properties[1].Value.Should().BeOfType<string>();
+        e.Properties[2].Value.Should().BeOfType<string>();
+    }
+
+    // The common event: the factory hands on the caller's array, with no copy.
+    [Fact]
+    public void Properties_that_need_no_work_are_not_copied()
+    {
+        LogProperty[] properties =
+            [new LogProperty("user", "Kaelen"), LogProperty.Silent("trace", new Version(1, 2))];
+
+        Create("t", properties).Properties.Should().BeSameAs(properties);
+    }
+
+    [Fact]
+    public void A_factory_that_throws_gives_fallback_text_after_one_call()
+    {
+        var calls = 0;
+
+        var e = Create("n={n}", [LogProperty.Lazy("n", () => { calls++; throw new FormatException("4111"); })]);
+
+        calls.Should().Be(1);
+        e.Properties.Single().Value.Should().Be("[Lazy property 'n' threw FormatException]");
+    }
+
+    // ── Helpers ──────────────────────────────────────────────────────────
+
+    private static (int Thread, string? Tenant) OnCaller => (Environment.CurrentManagedThreadId, CallerTenant);
+
+    private static LogEvent Create(string template, LogProperty[] properties) =>
+        new LogEventFactory(
+                new SystemDateTimeProvider(), new MessageTemplateParser(),
+                new AsyncLocalLogScopeProvider(), new NullLogEnricher())
+            .Create(KnownLogLevels.Information, LogCategory.App, template, properties);
+
+    // Completes synchronously, so the assertions stay on the thread that logged.
+    // The pipeline is disposed after the event arrived, without a wait for it.
+    private static ValueTask<LogProperty> LogThrough(string handoff, bool withContext, LogProperty property)
+    {
+        var sink = new GatedSink();
+        var pipeline = Handoffs[handoff](QuickLogBuilder.Create().WithBridge(sink).WithMinimumLevel("trace"))
+            .BuildAndCommit();
+        try
+        {
+            Tenant.Value = CallerTenant;
+            pipeline.Logger.Information(LogCategory.App, "Paid with {card}",
+                context: withContext ? new Dictionary<string, object?> { ["request"] = "r-1" } : null,
+                properties: [property]);
+            Tenant.Value = LaterTenant;
+            sink.Release();
+
+            var received = sink.WaitFor(1)[0].Properties.Single();
+            sink.Thread.Should().NotBe(Environment.CurrentManagedThreadId,
+                "the test means nothing unless the sink ran on another thread");
+            return ValueTask.FromResult(received);
+        }
+        finally
+        {
+            sink.Release();
+            _ = pipeline.DisposeAsync().AsTask();
+        }
+    }
+
+    // Records the thread and the tenant of each factory call and each ToString.
+    private sealed class Probe
+    {
+        private readonly ConcurrentQueue<(int, string?)> _factoryCalls = new();
+        private readonly ConcurrentQueue<(int, string?)> _textCalls = new();
+
+        public IEnumerable<(int, string?)> FactoryCalls => _factoryCalls;
+        public IEnumerable<(int, string?)> TextCalls => _textCalls;
+
+        public object? MakeSelf()
+        {
+            _factoryCalls.Enqueue(Here);
+            return this;
+        }
+
+        public object? MakeText()
+        {
+            _factoryCalls.Enqueue(Here);
+            return "card of " + Tenant.Value;
+        }
+
+        public override string ToString()
+        {
+            _textCalls.Enqueue(Here);
+            return "card of " + Tenant.Value;
+        }
+
+        private static (int, string?) Here => (Environment.CurrentManagedThreadId, Tenant.Value);
+    }
+
+    private sealed class GatedSink : RecordingSinkBase, ILogger
+    {
+        private readonly ManualResetEventSlim _released = new(false);
+
+        public int Thread { get; private set; }
+
+        public void Release() => _released.Set();
+
+        public void Log(LogEvent logEvent)
+        {
+            _released.Wait(TimeSpan.FromSeconds(30));
+            Thread = Environment.CurrentManagedThreadId;
+            foreach (var property in logEvent.Properties) _ = property.ResolvedValue?.ToString();
+            Add(logEvent);
+        }
+    }
+}
