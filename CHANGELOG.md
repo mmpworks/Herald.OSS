@@ -30,8 +30,8 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 
 - **An enricher now sees resolved values.** It gets a string for a
   `PiiSensitive` value and the factory result for a lazy value. Before, it got
-  the original object and the factory. With `deferRendering: true` it still gets
-  the original object and the factory.
+  the original object and the factory. A copy that an enricher adds under a new
+  name has no visibility tag.
 
 ### Known limits
 
