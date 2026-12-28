@@ -518,7 +518,7 @@ public sealed partial class QuickLogBuilder
             bootstrapResult = bootstrapResult with
             {
                 AsyncResource = new FastPathAsyncSinkOwner(
-                    bootstrapResult.Logger, bootstrapResult.AsyncResource)
+                    bootstrapResult.Logger, bootstrapResult.AsyncResource, bootstrapResult.FailureSink)
             };
         }
 

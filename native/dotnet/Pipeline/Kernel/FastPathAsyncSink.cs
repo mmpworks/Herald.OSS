@@ -193,7 +193,13 @@ public sealed class FastPathAsyncSink : ILogger, IKernelSink, IAsyncDisposable
     internal ILogger Inner => _inner;
 
     /// <summary>True once the consumer has finished and no event is queued.</summary>
-    internal bool IsDrained => _consumer.IsCompleted && _channel.Reader.Count == 0;
+    internal bool IsDrained => UndeliveredCount == 0;
+
+    /// <summary>
+    /// Events still queued, plus the one a running consumer holds. Use it after
+    /// a drain: while the queue is open, an idle consumer counts as one too.
+    /// </summary>
+    internal long UndeliveredCount => _channel.Reader.Count + (_consumer.IsCompleted ? 0 : 1);
 
     /// <summary>
     /// Kernel-path entry. Materialise the buffer to an inline value-typed

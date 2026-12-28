@@ -188,6 +188,9 @@ public sealed partial class StructuredLogger : ILogger, IComponentMetadata, IInt
     // docs/design/announcement-channel-per-host-routing.md.
     private readonly HeraldRuntimeMessagesInstance _runtimeMessages;
 
+    /// <summary>The host channel this logger publishes framework notices on.</summary>
+    internal HeraldRuntimeMessagesInstance RuntimeMessages => _runtimeMessages;
+
     /// <summary>
     /// The inner pipeline. Used by CreateHotPathLogger() to bypass StructuredLogger's
     /// template parsing and enrichment while sharing the same sink chain.

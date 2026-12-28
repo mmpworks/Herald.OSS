@@ -4,6 +4,7 @@ using System;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using MMP.Herald.Failures;
 using MMP.Herald.Pipeline;
 using MMP.Herald.Pipeline.Kernel;
 
@@ -24,7 +25,8 @@ namespace MMP.Herald.Quick;
 /// </summary>
 internal sealed class FastPathAsyncSinkOwner(
     StructuredLogger logger,
-    IAsyncDisposable? pipelineResource) : IAsyncDisposable
+    IAsyncDisposable? pipelineResource,
+    ILogFailureSink? failureSink = null) : IAsyncDisposable
 {
     private Task? _disposal;
 
@@ -41,7 +43,8 @@ internal sealed class FastPathAsyncSinkOwner(
 
         try
         {
-            await DrainWrappersAsync().ConfigureAwait(false);
+            var report = await DrainWrappersAsync().ConfigureAwait(false);
+            report.Write(failureSink, logger.RuntimeMessages);
         }
         finally
         {
@@ -62,9 +65,10 @@ internal sealed class FastPathAsyncSinkOwner(
     // Closing the slot first means a concurrent reload cannot add a queue this
     // drain does not know about. The wrappers drain side by side, so one
     // time-out covers them all.
-    private async ValueTask DrainWrappersAsync()
+    private async ValueTask<FastPathAsyncSinkDrainReport> DrainWrappersAsync()
     {
         var wrappers = logger.FastPathAsyncSinkSlot.Close();
+        var droppedBefore = FastPathAsyncSinkDrainReport.TotalDropped(wrappers);
         await Task.WhenAll(wrappers.Select(DrainAsync)).ConfigureAwait(false);
 
         // A drained wrapper rejects events. Send late ones straight to the
@@ -75,6 +79,9 @@ internal sealed class FastPathAsyncSinkOwner(
         {
             logger.FastPathAsyncSinkSlot.BypassCurrent();
         }
+
+        // Counted after the bypass, because until then a wrapper drops events.
+        return FastPathAsyncSinkDrainReport.Create(wrappers, droppedBefore);
     }
 
     // The reload that retired a wrapper disposes it, and a second DisposeAsync
