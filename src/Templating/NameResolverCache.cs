@@ -284,6 +284,12 @@ public static class NameResolverCache
 
         // GetOrAdd handles the race where two threads miss simultaneously —
         // the loser's array is discarded, the winner's stays in the cache.
+        //
+        // The widest value count goes up BEFORE the entry is stored, so a
+        // reader that can see the entry also searches that far. It goes up
+        // again AFTER, for an insert that a concurrent Reset() crossed: Reset
+        // clears the count first and the entries second.
+        RaiseWidestArity(key.Arity);
         var stored = _entries.GetOrAdd(key, resolved);
         RaiseWidestArity(key.Arity);
         return stored;
