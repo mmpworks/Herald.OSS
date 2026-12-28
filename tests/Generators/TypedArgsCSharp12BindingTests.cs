@@ -261,6 +261,21 @@ public sealed class TypedArgsCSharp12BindingTests
         AssertBinds(call, expectedArity: 1, expectCategory: false);
     }
 
+    [Theory]
+    [InlineData("null, default")]
+    [InlineData("default, default")]
+    [InlineData("null, new()")]
+    public void Untyped_default_or_new_after_an_untyped_value_is_lost(string values)
+    {
+        // Known limit, pinned so that a change is visible. The last expression
+        // converts to the guard of the one-value fallback. Without the fallback
+        // these calls do not compile.
+        var logged = RunAgainstCapturingSink($"log.Information(\"{{Kept}} {{Gone}}\", {values});");
+
+        logged.Properties.Should().ContainSingle().Which.Value.Should().BeNull();
+        logged.Message.Should().Be("null {Gone}");
+    }
+
     [Fact]
     public void Untyped_default_value_does_not_reach_the_sink()
     {
@@ -503,6 +518,8 @@ public sealed class TypedArgsCSharp12BindingTests
         var intercepted = new CapturingBridge();
 
         var plain = RunAgainstCapturingSink(body, active);
+        // The plain run cached its names, and the custom-policy branch reads that cache.
+        MMP.Herald.Templating.NameResolverCache.Reset();
         RunIntercepted(body, BuildLogger(intercepted, active));
 
         var logged = intercepted.Captured.Should().ContainSingle().Subject;
