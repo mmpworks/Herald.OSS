@@ -54,9 +54,9 @@ this project adheres to [Semantic Versioning](https://semver.org/).
   `a {B}` and lost the value. A null in another position gave a compile error
   or a `RuntimeBinderException`.
   - Size: 160 more public methods. With all the typed-call changes listed here,
-    `Herald.OSS.dll` grows by 122,880 bytes: from 2,159,104 to 2,281,984 bytes
-    for net8.0, and from 2,215,424 to 2,338,304 bytes for net10.0. Both are
-    Release builds with `ContinuousIntegrationBuild=true`.
+    `Herald.OSS.dll` grows by 122,880 bytes: from 2,158,592 to 2,281,472 bytes
+    for net8.0, and from 2,214,912 to 2,337,792 bytes for net10.0. All four are
+    Release builds with SDK 10.0.405 and `ContinuousIntegrationBuild=true`.
   - When the compiler selects it: on C# 13 and later, only when no other
     overload applies. On C# 12, also when every value has the static type
     `object`.
@@ -65,21 +65,26 @@ this project adheres to [Semantic Versioning](https://semver.org/).
   - Interceptors: a call with a literal template is intercepted, as a typed
     call is. A call with a `dynamic` argument is not, because its overload is
     chosen at run time. A call with an explicit name is not.
-  - Not covered: after a `LogCategory`, values that fit the parameters of the
-    overload with `context` and `properties`. That overload takes the call and
-    the event has no properties. There is no warning. The calls are:
-    1. One to four untyped `null` values, such as
-       `Information(LogCategory.App, "{A} {B}", null, null)`. Five or more are
-       logged.
-    2. Two untyped `null` values followed by one string, by two strings, or by
-       two strings and an `int`.
-    3. The same calls with a `dynamic` value that is null, or with an untyped
-       `default`, in place of a `null`. On .NET 9 and later, two untyped
-       `default` values can bind to the overload that takes `LogProperty`
-       values instead. The event then has two properties without a name.
+  - Not covered: after a `LogCategory`, the overload with `context` and
+    `properties` takes the call when all of these are true:
+    1. Value 1 is an untyped `null` or `default`.
+    2. Value 2, if present, is an untyped `null` or `default`.
+    3. Values 3 and 4, if present, are strings, `null` or `default`.
+    4. Value 5, if present, converts to `int`.
 
-    These calls did the same in earlier versions. To log the values, name them
-    (`arg1: null, arg2: null`) or cast the first one (`(string?)null, null`).
+    An example is `Information(LogCategory.App, "{A} {B}", null, null)`. The
+    event then has no values, and there is no warning. A `dynamic` value that is
+    null counts as `null`. A call with six or more values is logged, apart from
+    the untyped `default` values described under "Known gap" below.
+
+    On .NET 9 and later, two or more values that are all an untyped `default`
+    bind to the overload that takes `LogProperty` values instead. The message is
+    then `[Template error: ArgumentNullException]` and the template.
+
+    These calls did the same in earlier versions. To log the values, name them:
+    `arg1: null, arg2: null`. The other way is to give the first value and every
+    `default` a type: `(string?)null, default(string)`. A type on the first
+    value alone is not enough when an untyped `default` follows it.
 
 ### Fixed
 
@@ -96,12 +101,19 @@ this project adheres to [Semantic Versioning](https://semver.org/).
   have a type binds to the overload that takes every value on each C# version.
   The attribute stays. The typed Serilog-compat overloads have no name
   parameters and are unchanged. Pinned by `TypedArgsCSharp12BindingTests`.
-  Known gap: an untyped `default` or `new()` directly after the values
-  converts to the guard, and that value is lost with no warning. For `default`
-  after a typed value this is the earlier behaviour. For `new()` the earlier
-  result was a compile error. It was also a compile error for `(null, default)`,
-  `(default, default)` and `(null, new())`, which now lose the second value.
-  Write the type, such as `default(string)`.
+  Known gap: an untyped `default` or `new()` after the first value can convert
+  to the guard. That value is lost with no warning, and so is each `null` or
+  string after it. `Information("{A} {B} {C}", "a", default, "c")` logs only
+  `a`. For one `default` after typed values this is the earlier behaviour. The
+  other forms gave a compile error before, for example `("a", new())`,
+  `(null, default)`, `(default, default)`, `(null, new())` and
+  `("a", default, "c")`. Write the type, such as `default(string)`, or name the
+  values.
+- **A trailing `dynamic` string is no longer lost.** This affected every C#
+  version, because the run-time binder ignores `[OverloadResolutionPriority]`.
+  `Information("{A} {B}", 1, text)` with a `dynamic` string `text` logged
+  `1 {B}`. With three values it threw `RuntimeBinderException`, and with four it
+  could lose two values. Every value is now logged.
 - **A template used with two different numbers of values no longer throws.**
   `Information(template, "one")` followed by `Information(template, "one",
   "two")` with the same template threw `IndexOutOfRangeException`. The cache of
@@ -111,7 +123,7 @@ this project adheres to [Semantic Versioning](https://semver.org/).
   call of a template that is not intercepted allocates 8 bytes more, once. A
   template takes one of the 8,192 cache entries for each number of values.
   `NameResolverCache.TryGetCached` has a new overload with the number of
-  values. The earlier overload stays and finds an entry of any number of values.
+  values. The earlier overload stays and returns the entry with the most values.
 - **The interceptor no longer ignores a property name passed by position.** A
   call with an argument after the values now stays on the run-time path, which
   uses the name. A call with `name1:` already did.
