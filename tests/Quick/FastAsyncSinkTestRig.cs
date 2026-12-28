@@ -1,0 +1,130 @@
+#nullable enable
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using FluentAssertions;
+using MMP.Herald.Configuration.Runtime;
+using MMP.Herald.Events;
+using MMP.Herald.Levels;
+using MMP.Herald.Output.Rendering;
+using MMP.Herald.Pipeline.Kernel;
+using MMP.Herald.Quick;
+using MMP.Herald.Routing;
+
+namespace MMP.Herald.OSS.Tests.Quick;
+
+/// <summary>
+/// Shared parts of the fast async sink shutdown tests. The sink holds the
+/// consumer on a gate the test owns, so the queue is known to be full when
+/// dispose starts.
+/// </summary>
+internal static class FastAsyncSinkTestRig
+{
+    public const int EventCount = 9;
+
+    // Budget for a thread to be scheduled while the suite runs in parallel.
+    // Not a measure of the code under test.
+    public static readonly TimeSpan SchedulingBudget = TimeSpan.FromSeconds(30);
+
+    // How long a dispose must stay pending behind the closed gate. Well under
+    // FastPathAsyncSink.DefaultDrainTimeout, so the time-out cannot end it.
+    public static readonly TimeSpan PendingWindow = TimeSpan.FromMilliseconds(250);
+
+    public static QuickLogBuilder NewBuilder(GatedSink sink) => NewBuilder(() => sink);
+
+    // A reload keeps the first builder's provider and asks it for a new sink.
+    public static QuickLogBuilder NewBuilder(Func<GatedSink> nextSink) =>
+        QuickLogBuilder.Create()
+            .WithCustomSinkProvider(new GatedSinkProvider(nextSink))
+            .WithNetworkSink(GatedSinkProvider.Kind, "memory://gated")
+            .WithMinimumLevel("info");
+
+    public static IEnumerable<string> Lines(int count) =>
+        Enumerable.Range(1, count).Select(i => $"line {i}");
+
+    public static void LogBehindClosedGate(QuickLogResult result, GatedSink sink, int count = EventCount) =>
+        FillBehindClosedGate(sink, count, text => result.Logger.Information(LogCategory.App, text));
+
+    // The first event is in the sink before the second is logged, so the
+    // number of queued events does not depend on the scheduler.
+    public static void FillBehindClosedGate(GatedSink sink, int count, Action<string> log)
+    {
+        log("line 1");
+        sink.WaitUntilEntered(SchedulingBudget).Should().BeTrue(
+            "the consumer must hold the first event, with the rest queued behind it");
+        foreach (var line in Lines(count).Skip(1)) log(line);
+    }
+
+    public static async Task CompletesWithin(this Task task, TimeSpan limit, string because)
+    {
+        (await Task.WhenAny(task, Task.Delay(limit))).Should().BeSameAs(task, because);
+        await task;
+    }
+
+    private sealed class GatedSinkProvider(Func<GatedSink> nextSink) : ILogSinkProvider
+    {
+        public const string Kind = "gated-disposal-test";
+        public string SinkKind => Kind;
+
+        public MMP.Herald.ILogger CreateSink(
+            LoggingRuntimeSinkDefinition definition,
+            ILogLevelRegistry levelRegistry,
+            ILogOutputTransformerRegistry transformerRegistry) => nextSink();
+    }
+}
+
+internal sealed class GatedSink : MMP.Herald.ILogger, IKernelSink, IDisposable
+{
+    private readonly ManualResetEventSlim _gate = new(false);
+    private readonly ManualResetEventSlim _entered = new(false);
+    private readonly List<(string Line, int ThreadId)> _delivered = new();
+    private int _deliveredWhenDisposed = -1;
+
+    /// <summary>The line the sink rejects with an exception.</summary>
+    public string? ThrowOn { get; init; }
+
+    public IReadOnlyList<string> Delivered
+    {
+        get { lock (_delivered) return _delivered.Select(d => d.Line).ToArray(); }
+    }
+
+    public int DeliveredWhenDisposed => Volatile.Read(ref _deliveredWhenDisposed);
+    public bool IsDisposed => DeliveredWhenDisposed >= 0;
+
+    public int ThreadThatDelivered(string line)
+    {
+        lock (_delivered) return _delivered.Single(d => d.Line == line).ThreadId;
+    }
+
+    public bool WaitUntilEntered(TimeSpan timeout) => _entered.Wait(timeout);
+    public void OpenGate() => _gate.Set();
+
+    public void Log(in LogEventBuffer buffer) => Accept(buffer.ToLogEvent());
+    public void Log(LogEvent logEvent) => Accept(logEvent);
+
+    public ValueTask LogAsync(LogEvent logEvent, CancellationToken cancellationToken = default)
+    {
+        Accept(logEvent);
+        return ValueTask.CompletedTask;
+    }
+
+    private void Accept(LogEvent logEvent)
+    {
+        _entered.Set();
+        // Bounded, so an event that takes a synchronous path fails the test
+        // instead of hanging the run on the producer thread.
+        if (!_gate.Wait(FastAsyncSinkTestRig.SchedulingBudget)) return;
+        // The kernel path leaves Message empty, so read the template.
+        var line = logEvent.MessageTemplate;
+        if (line == ThrowOn) throw new InvalidOperationException("sink rejected the line");
+        lock (_delivered) _delivered.Add((line, Environment.CurrentManagedThreadId));
+    }
+
+    // Records state and leaves the gate usable: a sink that is disposed
+    // too early must show up as a failed assertion, not as an exception.
+    public void Dispose() =>
+        Interlocked.CompareExchange(ref _deliveredWhenDisposed, Delivered.Count, -1);
+}

@@ -1,21 +1,17 @@
 #nullable enable
 
 using System;
-using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using FluentAssertions;
-using MMP.Herald.Configuration.Runtime;
 using MMP.Herald.Events;
-using MMP.Herald.Levels;
-using MMP.Herald.Output.Rendering;
 using MMP.Herald.Pipeline.Kernel;
 using MMP.Herald.Quick;
-using MMP.Herald.Routing;
 using MMP.Herald.Serilog;
 using Xunit;
+using static MMP.Herald.OSS.Tests.Quick.FastAsyncSinkTestRig;
 
 namespace MMP.Herald.OSS.Tests.Quick;
 
@@ -33,16 +29,6 @@ namespace MMP.Herald.OSS.Tests.Quick;
 /// </summary>
 public sealed class FastAsyncSinkDisposalTests
 {
-    private const int EventCount = 9;
-
-    // Budget for the consumer to get a pool thread while the suite runs in
-    // parallel. Not a measure of the code under test.
-    private static readonly TimeSpan SchedulingBudget = TimeSpan.FromSeconds(30);
-
-    // How long a dispose must stay pending behind the closed gate. Well under
-    // FastPathAsyncSink.DefaultDrainTimeout, so the time-out cannot end it.
-    private static readonly TimeSpan PendingWindow = TimeSpan.FromMilliseconds(250);
-
     [Fact]
     public async Task DisposeAsync_delivers_every_event_logged_before_it()
     {
@@ -92,8 +78,7 @@ public sealed class FastAsyncSinkDisposalTests
     {
         var sink = new GatedSink();
         var adapter = SerilogLoggerAdapter.FromBuild(NewBuilder(sink).WithFastAsyncSink().Build());
-        for (var i = 1; i <= EventCount; i++) adapter.Information("line {N}", i);
-        sink.WaitUntilEntered(SchedulingBudget).Should().BeTrue();
+        FillBehindClosedGate(sink, EventCount, line => adapter.Information(line));
 
         await AssertDrainsBeforeCompleting(sink, () => synchronous
             ? Task.Run(adapter.Dispose)
@@ -119,8 +104,7 @@ public sealed class FastAsyncSinkDisposalTests
             NewBuilder(sink).WithHotReload().WithFastAsyncSink(128).ExportConfig());
         result.Logger.FastPathAsyncSinkOrNull.Should().NotBeNull().And.NotBeSameAs(original);
         var hotPath = result.CreateHotPathLogger();
-        for (var i = 1; i <= EventCount; i++) hotPath.Information(LogCategory.App, $"line {i}");
-        sink.WaitUntilEntered(SchedulingBudget).Should().BeTrue();
+        FillBehindClosedGate(sink, EventCount, line => hotPath.Information(LogCategory.App, line));
 
         await AssertDrainsBeforeCompleting(sink, () => result.DisposeAsync().AsTask());
     }
@@ -189,22 +173,6 @@ public sealed class FastAsyncSinkDisposalTests
 
     // ---------- helpers ----------
 
-    private static QuickLogBuilder NewBuilder(GatedSink sink) =>
-        QuickLogBuilder.Create()
-            .WithCustomSinkProvider(new GatedSinkProvider(sink))
-            .WithNetworkSink(GatedSinkProvider.Kind, "memory://gated")
-            .WithMinimumLevel("info");
-
-    private static void LogBehindClosedGate(QuickLogResult result, GatedSink sink)
-    {
-        for (var i = 1; i <= EventCount; i++)
-        {
-            result.Logger.Information(LogCategory.App, "line {N}", i);
-        }
-        sink.WaitUntilEntered(SchedulingBudget).Should().BeTrue(
-            "the consumer must hold the first event, with the rest queued behind it");
-    }
-
     private static async Task AssertDrainsBeforeCompleting(GatedSink sink, Func<Task> startDispose)
     {
         var dispose = startDispose();
@@ -222,59 +190,6 @@ public sealed class FastAsyncSinkDisposalTests
         // Read the count first: it is what the caller sees when dispose returns.
         var delivered = sink.Delivered;
         returnedEarly.Should().BeFalse("every event was still queued behind the closed gate");
-        delivered.Should().Equal(Enumerable.Range(1, EventCount).Select(i => $"line {i}"));
-    }
-
-    private sealed class GatedSink : MMP.Herald.ILogger, IKernelSink, IDisposable
-    {
-        private readonly ManualResetEventSlim _gate = new(false);
-        private readonly ManualResetEventSlim _entered = new(false);
-        private readonly List<string> _delivered = new();
-        private int _deliveredWhenDisposed = -1;
-
-        public IReadOnlyList<string> Delivered { get { lock (_delivered) return _delivered.ToArray(); } }
-        public int DeliveredWhenDisposed => Volatile.Read(ref _deliveredWhenDisposed);
-        public bool IsDisposed => DeliveredWhenDisposed >= 0;
-
-        public bool WaitUntilEntered(TimeSpan timeout) => _entered.Wait(timeout);
-        public void OpenGate() => _gate.Set();
-
-        public void Log(in LogEventBuffer buffer) => Accept(buffer.ToLogEvent());
-        public void Log(LogEvent logEvent) => Accept(logEvent);
-
-        // The kernel path leaves Message empty and lets the sink render.
-        private static string Render(LogEvent logEvent) =>
-            logEvent.MessageTemplate.Replace("{N}", logEvent.GetProperty("N")?.Value?.ToString());
-
-        public ValueTask LogAsync(LogEvent logEvent, CancellationToken cancellationToken = default)
-        {
-            Accept(logEvent);
-            return ValueTask.CompletedTask;
-        }
-
-        private void Accept(LogEvent logEvent)
-        {
-            _entered.Set();
-            // Bounded, so an event that takes a synchronous path fails the test
-            // instead of hanging the run on the producer thread.
-            if (!_gate.Wait(SchedulingBudget)) return;
-            lock (_delivered) _delivered.Add(Render(logEvent));
-        }
-
-        // Records state and leaves the gate usable: a sink that is disposed
-        // too early must show up as a failed assertion, not as an exception.
-        public void Dispose() =>
-            Interlocked.CompareExchange(ref _deliveredWhenDisposed, Delivered.Count, -1);
-    }
-
-    private sealed class GatedSinkProvider(GatedSink sink) : ILogSinkProvider
-    {
-        public const string Kind = "gated-disposal-test";
-        public string SinkKind => Kind;
-
-        public MMP.Herald.ILogger CreateSink(
-            LoggingRuntimeSinkDefinition definition,
-            ILogLevelRegistry levelRegistry,
-            ILogOutputTransformerRegistry transformerRegistry) => sink;
+        delivered.Should().Equal(Lines(EventCount));
     }
 }
