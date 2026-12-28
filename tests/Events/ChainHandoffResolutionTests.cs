@@ -178,6 +178,63 @@ public sealed class ChainHandoffResolutionTests
         e.Properties.Single().Should().Be(new LogProperty("card", card, Visibility: tag));
     }
 
+    // ── A hand-built event, with AllowExternalEventInjection ─────────────
+
+    private static readonly Dictionary<string, Func<Probe, LogProperty>> InjectedValues = new()
+    {
+        ["tagged object"] = static card => new LogProperty("card", card, Visibility: LogPropertyVisibility.PiiSensitive),
+        ["tagged lazy"] = static card =>
+            LogProperty.Lazy("card", card.MakeSelf, visibility: LogPropertyVisibility.PiiSensitive),
+        ["untagged lazy"] = static card => LogProperty.Lazy("card", card.MakeText),
+    };
+
+    public static TheoryData<string, string, bool> InjectionCases
+    {
+        get
+        {
+            var data = new TheoryData<string, string, bool>();
+            foreach (var handoff in Handoffs.Keys)
+                foreach (var value in InjectedValues.Keys)
+                    foreach (var throughInterface in new[] { false, true })
+                        data.Add(handoff, value, throughInterface);
+            return data;
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(InjectionCases))]
+    public async Task An_injected_event_is_resolved_on_the_caller_thread(
+        string handoff, string value, bool throughInterface)
+    {
+        var card = new Probe();
+        var property = InjectedValues[value](card);
+        var injected = Injected(property);
+
+        var received = await LogThrough(handoff, withContext: false, property, inject: logger =>
+        {
+            if (throughInterface) ((ILogger)logger).Log(injected);
+            else logger.Log(injected);
+        });
+
+        received.Should().Be(property with { Value = CallerText });
+        card.FactoryCalls.Should().Equal(value == "tagged object" ? [] : [OnCaller]);
+        card.TextCalls.Should().Equal(value == "untagged lazy" ? [] : [OnCaller]);
+        injected.Properties.Single().Should().Be(property, "the caller's event is never written");
+    }
+
+    [Fact]
+    public void An_injected_event_that_needs_no_work_passes_as_the_same_instance()
+    {
+        var sink = new RecordingLegacySink();
+        var pipeline = QuickLogBuilder.Create().WithBridge(sink).WithMinimumLevel("trace")
+            .AllowExternalEventInjection().BuildAndCommit();
+        var injected = Injected(new LogProperty("card", "4111", Visibility: LogPropertyVisibility.PiiSensitive));
+
+        pipeline.Logger.Log(injected);
+
+        sink.Events.Single().Should().BeSameAs(injected);
+    }
+
     // ── Directly on the factory ──────────────────────────────────────────
 
     [Fact]
@@ -266,6 +323,10 @@ public sealed class ChainHandoffResolutionTests
 
     private static (int Thread, string? Tenant) OnCaller => (Environment.CurrentManagedThreadId, CallerTenant);
 
+    private static LogEvent Injected(LogProperty property) => new(
+        DateTimeOffset.UnixEpoch, KnownLogLevels.Information, LogCategory.App,
+        "Paid with {card}", "Paid", [property], LogEvent.EmptyContext);
+
     // The lowest of several rounds, so a pool that grows once does not count.
     private static long BytesPerEvent(LogProperty[] properties)
     {
@@ -299,18 +360,21 @@ public sealed class ChainHandoffResolutionTests
     // Completes synchronously, so the assertions stay on the thread that logged.
     // The pipeline is disposed after the event arrived, without a wait for it.
     private static ValueTask<LogProperty> LogThrough(
-        string handoff, bool withContext, LogProperty property, ILogEnricher? enricher = null)
+        string handoff, bool withContext, LogProperty property, ILogEnricher? enricher = null,
+        Action<StructuredLogger>? inject = null)
     {
         var sink = new GatedSink();
         var builder = QuickLogBuilder.Create().WithBridge(sink).WithMinimumLevel("trace");
         if (enricher is not null) builder = builder.WithEnrichers(enricher);
+        if (inject is not null) builder = builder.AllowExternalEventInjection();
+        inject ??= logger => logger.Information(LogCategory.App, "Paid with {card}",
+            context: withContext ? new Dictionary<string, object?> { ["request"] = "r-1" } : null,
+            properties: [property]);
         var pipeline = Handoffs[handoff](builder).BuildAndCommit();
         try
         {
             Tenant.Value = CallerTenant;
-            pipeline.Logger.Information(LogCategory.App, "Paid with {card}",
-                context: withContext ? new Dictionary<string, object?> { ["request"] = "r-1" } : null,
-                properties: [property]);
+            inject(pipeline.Logger);
             Tenant.Value = LaterTenant;
             sink.Release();
 
