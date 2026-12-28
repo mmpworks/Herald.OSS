@@ -7,6 +7,7 @@ using Xunit;
 
 namespace MMP.Herald.OSS.Tests.Serilog;
 
+[Collection(StaticLogCollection.Name)]
 public sealed class StaticLogFacadeTests
 {
     [Fact]
