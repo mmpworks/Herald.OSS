@@ -38,8 +38,8 @@ this project adheres to [Semantic Versioning](https://semver.org/).
   ignores `[OverloadResolutionPriority]`, which selects the overload on C# 13
   and later. The new guard parameter accepts no string, so the call binds to
   the overload that takes every value on each C# version. The attribute stays.
-  The typed Serilog-compat overloads are unchanged; analyzer HRLD0003 still
-  warns there. Pinned by `TypedArgsCSharp12BindingTests`.
+  The typed Serilog-compat overloads have no name parameters and are
+  unchanged. Pinned by `TypedArgsCSharp12BindingTests`.
 - **A `with` copy of `LogEvent` no longer answers `GetProperty` from the
   original properties.** `LogEvent` caches a property-name index on the first
   `GetProperty` or `HasProperty` call. The compiler-generated copy constructor

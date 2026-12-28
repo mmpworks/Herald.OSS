@@ -37,7 +37,7 @@
 //   - C# 12 callers: a C# 12 compiler ignores the attribute. On
 //     `StructuredLogger`, the `NameParameterGuard` parameter gives those
 //     callers the correct overload. The typed Serilog-compat overloads have
-//     no guard; analyzer HRLD0003 warns there.
+//     no name parameters, so they have no guard.
 
 #if !NET9_0_OR_GREATER
 
