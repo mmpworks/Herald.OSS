@@ -38,6 +38,13 @@ this project adheres to [Semantic Versioning](https://semver.org/).
   calling thread.** This applies to a lazy value and to a value passed
   directly. An event without such a property allocates nothing more than
   before.
+- **`WithAsyncLogging`, `WithBatching` and `WithPostFiltering` receive resolved
+  values from a default pipeline.** A lazy value now runs once for each event,
+  on the calling thread, and a `PiiSensitive` value becomes a string there.
+  Before, a pipeline with no enricher, no scope and no call context resolved a
+  lazy value again on the thread that writes the event. The size check, the
+  message text and the event now use the same result. An event without such a
+  property allocates nothing more than before.
 - **The async sink no longer boxes numbers at the handoff.** `FastPathAsyncSink`
   (`WithFastAsyncSink`) boxed each number on the calling thread: 24 bytes for
   `int`, `long`, `double`, `bool`, `DateTime` and `TimeSpan`, and 32 bytes for

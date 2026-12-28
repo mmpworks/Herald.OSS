@@ -2,6 +2,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using MMP.Herald.Templating;
 
 namespace MMP.Herald.Events;
@@ -63,6 +64,32 @@ internal static class LogPropertyEagerResolver
         {
             if (NeedsResolving(in property)) property = Resolve(in property);
         }
+    }
+
+    /// <summary>
+    /// Resolve every property of a caller's list on the calling (producer)
+    /// thread. The caller's list is never written: the method returns that same
+    /// list when no property needs work, with no allocation, and a resolved copy
+    /// when one does.
+    /// </summary>
+    public static IReadOnlyList<LogProperty>? ResolveToCopy(IReadOnlyList<LogProperty>? properties)
+    {
+        if (properties is null || !AnyNeedsResolving(properties)) return properties;
+
+        var copy = properties.ToArray();
+        ResolveInPlace(copy.AsSpan());
+        return copy;
+    }
+
+    private static bool AnyNeedsResolving(IReadOnlyList<LogProperty> properties)
+    {
+        // By index: foreach over the interface allocates an enumerator.
+        for (var i = 0; i < properties.Count; i++)
+        {
+            var property = properties[i];
+            if (NeedsResolving(in property)) return true;
+        }
+        return false;
     }
 
     private static bool NeedsResolving(in LogProperty property) =>

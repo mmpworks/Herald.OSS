@@ -82,6 +82,13 @@ public sealed class LogEventFactory : ILogEventFactory
         ArgumentNullException.ThrowIfNull(category);
         ArgumentNullException.ThrowIfNull(messageTemplate);
 
+        // Lazy factories run here, once, on the caller's thread, and a
+        // PiiSensitive value becomes a string here. This comes before the size
+        // check because that check reads every value: the value it measures, the
+        // value in the message and the value on the event are then one result.
+        // An event without such a property keeps the caller's list.
+        properties = LogPropertyEagerResolver.ResolveToCopy(properties);
+
         // Size caps at the API boundary. Earlier than any enricher or filter
         // so a pathological caller cannot drive work further down the
         // pipeline. When either cap trips we invoke the drop callback with
@@ -142,6 +149,8 @@ public sealed class LogEventFactory : ILogEventFactory
 
         // L2 of the async-sink cross-tenant PII fix (0.10.2): walk every
         // property after enrichers run and BEFORE the renderer reads them.
+        // The caller's own properties are resolved already (see the top of
+        // this method), so this pass does the work for enricher properties.
         // Lazy Func<object?> factories invoke here, on the producer thread,
         // while the original AsyncLocal / HttpContext / tenant scope is
         // still in effect. PiiSensitive properties additionally force-to-
@@ -204,6 +213,13 @@ public sealed class LogEventFactory : ILogEventFactory
     /// (it comes from the StructuredLogger's <c>_defaultContext</c> field and is only
     /// replaced via <c>ForContext</c>, never mutated in place).
     /// Saves ~100-200ns per event on pipelines with NullLogEnricher.
+    ///
+    /// <para>
+    /// The caller passes <paramref name="properties"/> after
+    /// <see cref="LogPropertyEagerResolver.ResolveToCopy"/>. The event keeps this
+    /// list, and a decorator can carry the event to another thread, so the list
+    /// must hold no lazy factory and no PiiSensitive object.
+    /// </para>
     /// </summary>
     private LogEvent CreateFastPath(
         LogLevel level, LogCategory category, string messageTemplate,
