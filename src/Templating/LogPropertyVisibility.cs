@@ -12,6 +12,7 @@ namespace MMP.Herald.Templating;
 /// signal handlers, JSON serializers, and structured queries - but are not
 /// rendered into the human-readable message text. They appear in structured
 /// output (JSON, context metadata) but not in console or plain text messages.
+/// The {Properties} token of an output template does show them.
 ///
 /// This solves the "structured data without message pollution" problem:
 /// attach searchable metadata to events without cluttering the message.
@@ -40,18 +41,20 @@ public sealed record LogPropertyVisibility(string Value)
 
     /// <summary>
     /// Property carries PII (personally-identifiable information) or other
-    /// sensitive data. Treated as <see cref="Silent"/> for rendering but
-    /// also forces eager resolution to a string at the producer-thread
-    /// boundary on async paths.
+    /// sensitive data. Treated as <see cref="Silent"/> for message text, and
+    /// also left out of the {Properties} token of an output template. Structured
+    /// output still carries the value. The value becomes a string on the
+    /// producer thread, before an async path queues the event.
     ///
     /// <para>
-    /// The event factories, <c>Log(LogEvent)</c> and <c>FastPathAsyncSink</c>
-    /// call <c>.ToString()</c> on the value on the producer thread. This applies
-    /// to a lazy <see cref="Func{T}"/> result, to a value passed directly, and
-    /// to a value that an enricher puts on the property. The property then holds
-    /// a string, made while the caller's ambient state was in effect. A string
-    /// stays the same instance, and a null value stays null. If <c>ToString()</c> throws, the value is fallback text and
-    /// the logging call does not fail. An event that the full queue drops has
+    /// The event factories, <c>Log(LogEvent)</c>, <c>PipelineBridge.Log</c> to a
+    /// Herald logger, and <c>FastPathAsyncSink</c> call <c>.ToString()</c> on the
+    /// value on the producer thread. This applies to a lazy
+    /// <see cref="Func{T}"/> result, to a value passed directly, and to a value
+    /// that an enricher puts on the property. The property then holds a string,
+    /// made while the caller's ambient state was in effect. A string stays the
+    /// same instance, and a null value stays null. If <c>ToString()</c> throws,
+    /// the value is fallback text and the logging call does not fail. An event that the full queue drops has
     /// already paid for the <c>ToString()</c>. See the
     /// async-sink cross-tenant PII security posture
     /// (0.10.2 CHANGELOG entry) for the full threat model.

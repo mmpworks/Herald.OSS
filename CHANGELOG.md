@@ -40,6 +40,9 @@ this project adheres to [Semantic Versioning](https://semver.org/).
   the `LogProperty` inside a new property that has no tag. Its value can then
   show in text output, and its `ToString` can run on another thread. Pass it in
   `properties` instead.
+- **The exported JSON configuration holds a `WithFastEnrichment` value as plain
+  text, without its visibility tag.** This includes a `PiiSensitive` value.
+  Protect the output of `ExportConfigJson` as you protect the value.
 
 ### Fixed
 
