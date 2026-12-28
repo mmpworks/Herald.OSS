@@ -8,8 +8,6 @@ using System.Threading.Tasks;
 using FluentAssertions;
 using MMP.Herald.Diagnostics;
 using MMP.Herald.Events;
-using MMP.Herald.Failures;
-using MMP.Herald.Pipeline.Kernel;
 using MMP.Herald.Serilog;
 using Xunit;
 using static MMP.Herald.OSS.Tests.Quick.FastAsyncSinkTestRig;
@@ -97,7 +95,7 @@ public sealed class FastAsyncSinkDisposalEdgeTests
     [Theory]
     [InlineData(8)]
     [InlineData(1)]
-    public async Task A_full_queue_is_delivered_whole(int capacity)
+    public async Task A_full_queue_is_delivered_and_the_events_it_refused_are_reported(int capacity)
     {
         var sink = new GatedSink();
         var result = NewBuilder(sink).WithFastAsyncSink(capacity).BuildAndCommit();
@@ -110,12 +108,12 @@ public sealed class FastAsyncSinkDisposalEdgeTests
 
         sink.Delivered.Should().Equal(Lines(capacity + 1));
         result.Logger.FastPathAsyncSinkOrNull!.DroppedCount.Should().Be(1);
-        ((DiagnosticLogFailureSink)result.FailureSink).GetEntries().Should().BeEmpty(
-            "the event was dropped before dispose, so the shutdown lost nothing");
+        ShutdownFailures(result).Should().Equal(
+            $"Async sink shutdown: {capacity + 1} queued, {capacity + 1} delivered, 0 failed, 1 dropped by a full queue, 0 dropped during the drain, 0 abandoned at the time-out");
     }
 
     [Fact]
-    public async Task An_unused_queue_does_not_wait_for_the_time_out_and_reports_nothing()
+    public async Task An_unused_queue_reports_neither_a_notice_nor_a_failure()
     {
         var notices = new ConcurrentQueue<RuntimeNotice>();
         HeraldRuntimeMessages.OnNotice += notices.Enqueue;
@@ -125,9 +123,10 @@ public sealed class FastAsyncSinkDisposalEdgeTests
             var result = NewBuilder(sink).WithFastAsyncSink().BuildAndCommit();
 
             await result.DisposeAsync().AsTask().CompletesWithin(
-                FastPathAsyncSink.DefaultDrainTimeout - TimeSpan.FromSeconds(1), "there is nothing to drain");
+                SchedulingBudget, "there is nothing to drain");
 
             sink.DeliveredWhenDisposed.Should().Be(0);
+            ShutdownFailures(result).Should().BeEmpty();
             // Parallel tests publish here too, and none of them drains an unused queue.
             notices.Should().NotContain(n => n.Message.StartsWith("Async sink shutdown: 0 queued", StringComparison.Ordinal));
         }
@@ -157,7 +156,7 @@ public sealed class FastAsyncSinkDisposalEdgeTests
     {
         var sink = new GatedSink();
         var adapter = SerilogLoggerAdapter.FromBuild(NewBuilder(sink).WithFastAsyncSink().Build());
-        FillBehindClosedGate(sink, EventCount, line => adapter.Information(line));
+        FillBehindClosedGate(sink, EventCount, i => adapter.Information("line {N}", i));
 
         var dispose = RunOnOwnThread(() =>
         {

@@ -47,17 +47,24 @@ internal static class FastAsyncSinkTestRig
         Enumerable.Range(1, count).Select(i => $"line {i}");
 
     public static void LogBehindClosedGate(QuickLogResult result, GatedSink sink, int count = EventCount) =>
-        FillBehindClosedGate(sink, count, text => result.Logger.Information(LogCategory.App, text));
+        FillBehindClosedGate(sink, count, i => result.Logger.Information(LogCategory.App, "line {N}", i));
 
     // The first event is in the sink before the second is logged, so the
     // number of queued events does not depend on the scheduler.
-    public static void FillBehindClosedGate(GatedSink sink, int count, Action<string> log)
+    public static void FillBehindClosedGate(GatedSink sink, int count, Action<int> log)
     {
-        log("line 1");
+        log(1);
         sink.WaitUntilEntered(SchedulingBudget).Should().BeTrue(
             "the consumer must hold the first event, with the rest queued behind it");
-        foreach (var line in Lines(count).Skip(1)) log(line);
+        for (var i = 2; i <= count; i++) log(i);
     }
+
+    /// <summary>The shutdown lines this pipeline wrote to its failure sink.</summary>
+    public static string[] ShutdownFailures(QuickLogResult result) =>
+        ((DiagnosticLogFailureSink)result.FailureSink).GetEntries()
+            .Where(e => e.Source == "FastPathAsyncSink.Shutdown")
+            .Select(e => e.Message)
+            .ToArray();
 
     // A dedicated thread, because a busy pool can delay Task.Run past the
     // pending window and make a missing drain look like a wait. The returned
@@ -139,8 +146,8 @@ internal sealed class GatedSink : MMP.Herald.ILogger, IKernelSink, IDisposable
         // Bounded, so an event that takes a synchronous path fails the test
         // instead of hanging the run on the producer thread.
         if (!_gate.Wait(FastAsyncSinkTestRig.SchedulingBudget)) return;
-        // The kernel path leaves Message empty, so read the template.
-        var line = logEvent.MessageTemplate;
+        // The kernel path leaves Message empty and lets the sink render.
+        var line = logEvent.MessageTemplate.Replace("{N}", logEvent.GetProperty("N")?.Value?.ToString());
         if (line == ThrowOn) throw Rejection(logEvent);
         lock (_delivered) _delivered.Add((line, Environment.CurrentManagedThreadId));
     }

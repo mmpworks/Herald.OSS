@@ -2,9 +2,12 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.Threading;
 using System.Threading.Tasks;
 using FluentAssertions;
 using MMP.Herald.Events;
+using MMP.Herald.Pipeline.Kernel;
 using MMP.Herald.Quick;
 using Xunit;
 using static MMP.Herald.OSS.Tests.Quick.FastAsyncSinkTestRig;
@@ -31,16 +34,19 @@ public sealed class FastAsyncSinkReloadDisposalTests
         var sink = new GatedSink();
         var result = NewBuilder(sink).WithHotReload().WithFastAsyncSink().BuildAndCommit();
         var hotPath = result.CreateHotPathLogger();
-        FillBehindClosedGate(sink, EventCount, line => hotPath.Information(LogCategory.App, line));
+        FillBehindClosedGate(sink, EventCount, i => hotPath.Information(LogCategory.App, $"line {i}"));
 
         result.HotReloadBootstrap!.Reload(ReloadConfig(newConfigHasAsyncSink));
 
         await AssertDisposeWaitsForTheSink(result, sink);
     }
 
-    // Two reloads leave two retired queues. Dispose must not keep only the last.
-    [Fact]
-    public async Task DisposeAsync_drains_every_queue_that_several_reloads_retired()
+    // Two reloads leave two retired queues. Releasing one must leave dispose
+    // waiting for the other, whichever it is.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task DisposeAsync_waits_for_each_of_two_retired_queues(bool releaseFirstRetiredFirst)
     {
         var first = new GatedSink();
         var second = new GatedSink();
@@ -48,15 +54,66 @@ public sealed class FastAsyncSinkReloadDisposalTests
         third.OpenGate();
         var sinks = new Queue<GatedSink>([first, second, third]);
         var result = NewBuilder(sinks.Dequeue).WithHotReload().WithFastAsyncSink().BuildAndCommit();
-
         LogThroughNewHotPath(result, first);
         result.HotReloadBootstrap!.Reload(ReloadConfig(asyncSink: true, capacity: 128));
         LogThroughNewHotPath(result, second);
         result.HotReloadBootstrap!.Reload(ReloadConfig(asyncSink: true, capacity: 256));
+        var (released, held) = releaseFirstRetiredFirst ? (first, second) : (second, first);
 
-        second.OpenGate();
-        await AssertDisposeWaitsForTheSink(result, first);
+        var dispose = result.DisposeAsync().AsTask();
+        released.OpenGate();
+        var returnedEarly = await Task.WhenAny(dispose, Task.Delay(PendingWindow)) == dispose;
+        held.OpenGate();
+        await dispose.CompletesWithin(SchedulingBudget, "both gates are open");
+
+        returnedEarly.Should().BeFalse("the other retired queue was still held");
+        first.Delivered.Should().Equal(Lines(EventCount));
         second.Delivered.Should().Equal(Lines(EventCount));
+    }
+
+    // The slot forgets a retired queue once it is empty, and keeps its losses.
+    [Fact]
+    public async Task An_event_dropped_before_two_reloads_is_still_reported()
+    {
+        var sink = new GatedSink();
+        var result = NewBuilder(sink).WithHotReload().WithFastAsyncSink(1).BuildAndCommit();
+        var hotPath = result.CreateHotPathLogger();
+        FillBehindClosedGate(sink, 3, i => hotPath.Information(LogCategory.App, $"line {i}"));
+        sink.OpenGate();
+        var original = result.Logger.FastPathAsyncSinkOrNull!;
+
+        result.HotReloadBootstrap!.Reload(ReloadConfig(asyncSink: true, capacity: 128));
+        SpinWait.SpinUntil(() => original.IsDrained, SchedulingBudget).Should().BeTrue();
+        result.HotReloadBootstrap!.Reload(ReloadConfig(asyncSink: true, capacity: 256));
+        await result.DisposeAsync();
+
+        ShutdownFailures(result).Should().Equal(
+            "Async sink shutdown: 2 queued, 2 delivered, 0 failed, 1 dropped by a full queue, 0 dropped during the drain, 0 abandoned at the time-out");
+    }
+
+    [Fact]
+    public async Task Several_stuck_queues_share_one_time_out()
+    {
+        var retired = new GatedSink();
+        var current = new GatedSink();
+        var sinks = new Queue<GatedSink>([retired, current]);
+        var result = NewBuilder(sinks.Dequeue).WithHotReload().WithFastAsyncSink().BuildAndCommit();
+        LogThroughNewHotPath(result, retired);
+        result.HotReloadBootstrap!.Reload(ReloadConfig(asyncSink: true, capacity: 128));
+        LogThroughNewHotPath(result, current);
+
+        try
+        {
+            var clock = Stopwatch.StartNew();
+            await result.DisposeAsync().AsTask().CompletesWithin(SchedulingBudget, "stuck sinks must not hang shutdown");
+            clock.Elapsed.Should().BeLessThan(
+                2 * FastPathAsyncSink.DefaultDrainTimeout - TimeSpan.FromSeconds(1), "one after another takes two limits");
+        }
+        finally
+        {
+            retired.OpenGate();
+            current.OpenGate();
+        }
     }
 
     // Dispose has already collected the queues it drains. A queue installed
@@ -98,7 +155,7 @@ public sealed class FastAsyncSinkReloadDisposalTests
     private static void LogThroughNewHotPath(QuickLogResult result, GatedSink sink)
     {
         var hotPath = result.CreateHotPathLogger();
-        FillBehindClosedGate(sink, EventCount, line => hotPath.Information(LogCategory.App, line));
+        FillBehindClosedGate(sink, EventCount, i => hotPath.Information(LogCategory.App, $"line {i}"));
     }
 
     private static async Task AssertDisposeWaitsForTheSink(QuickLogResult result, GatedSink sink)

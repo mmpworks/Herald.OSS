@@ -7,17 +7,15 @@ using System.Threading.Tasks;
 using FluentAssertions;
 using MMP.Herald.Diagnostics;
 using MMP.Herald.Events;
-using MMP.Herald.Failures;
-using MMP.Herald.Quick;
 using Xunit;
 using static MMP.Herald.OSS.Tests.Quick.FastAsyncSinkTestRig;
 
 namespace MMP.Herald.OSS.Tests.Quick;
 
 /// <summary>
-/// Pins what dispose tells the operator about the async queue: one report per
-/// dispose, with the number of events queued, delivered, failed, dropped while
-/// the queue drained, and abandoned at the time-out.
+/// Pins the line the first dispose of a used async queue writes: the number of
+/// events queued, delivered, failed, dropped by a full queue, dropped during the
+/// drain, and abandoned at the time-out.
 /// </summary>
 public sealed class FastAsyncSinkDisposalReportTests
 {
@@ -38,7 +36,7 @@ public sealed class FastAsyncSinkDisposalReportTests
         sink.Delivered.Should().Equal(Lines(EventCount));
         result.Logger.FastPathAsyncSinkOrNull!.DroppedCount.Should().Be(1, "the count stays readable after dispose");
         ShutdownFailures(result).Should().Equal(
-            "Async sink shutdown: 9 queued, 9 delivered, 0 failed, 1 dropped during the drain, 0 abandoned at the time-out");
+            "Async sink shutdown: 9 queued, 9 delivered, 0 failed, 0 dropped by a full queue, 1 dropped during the drain, 0 abandoned at the time-out");
     }
 
     [Fact]
@@ -52,7 +50,7 @@ public sealed class FastAsyncSinkDisposalReportTests
             await result.DisposeAsync().AsTask().CompletesWithin(SchedulingBudget, "a stuck sink must not hang shutdown");
 
             ShutdownFailures(result).Should().Equal(
-                "Async sink shutdown: 9 queued, 0 delivered, 0 failed, 0 dropped during the drain, 9 abandoned at the time-out");
+                "Async sink shutdown: 9 queued, 0 delivered, 0 failed, 0 dropped by a full queue, 0 dropped during the drain, 9 abandoned at the time-out");
         }
         finally { sink.OpenGate(); }
     }
@@ -79,14 +77,26 @@ public sealed class FastAsyncSinkDisposalReportTests
                 .Should().ContainSingle("a second dispose has nothing to report")
                 .Which.Should().Match<RuntimeNotice>(n =>
                     n.Severity == NoticeSeverity.Info
-                    && n.Message.EndsWith("23 delivered, 0 failed, 0 dropped during the drain, 0 abandoned at the time-out", StringComparison.Ordinal));
+                    && n.Message.EndsWith("23 delivered, 0 failed, 0 dropped by a full queue, 0 dropped during the drain, 0 abandoned at the time-out", StringComparison.Ordinal));
         }
         finally { HeraldRuntimeMessages.OnNotice -= notices.Enqueue; }
     }
 
-    private static string[] ShutdownFailures(QuickLogResult result) =>
-        ((DiagnosticLogFailureSink)result.FailureSink).GetEntries()
-            .Where(e => e.Source == "FastPathAsyncSink.Shutdown")
-            .Select(e => e.Message)
-            .ToArray();
+    // An audit sink's exception reaches the queue. Another sink's exception
+    // stops in the fan-out. The event is lost for that sink either way.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task An_event_the_sink_throws_on_is_reported_as_failed_and_not_as_delivered(bool isAudit)
+    {
+        var sink = new GatedSink { ThrowOn = "line 3", IsAudit = isAudit };
+        var result = NewBuilder(sink).WithFastAsyncSink().BuildAndCommit();
+        LogBehindClosedGate(result, sink);
+        sink.OpenGate();
+
+        await result.DisposeAsync().AsTask().CompletesWithin(SchedulingBudget, "the gate is open");
+
+        ShutdownFailures(result).Should().Equal(
+            "Async sink shutdown: 9 queued, 8 delivered, 1 failed, 0 dropped by a full queue, 0 dropped during the drain, 0 abandoned at the time-out");
+    }
 }

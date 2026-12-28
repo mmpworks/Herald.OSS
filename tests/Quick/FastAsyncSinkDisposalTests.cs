@@ -78,7 +78,7 @@ public sealed class FastAsyncSinkDisposalTests
     {
         var sink = new GatedSink();
         var adapter = SerilogLoggerAdapter.FromBuild(NewBuilder(sink).WithFastAsyncSink().Build());
-        FillBehindClosedGate(sink, EventCount, line => adapter.Information(line));
+        FillBehindClosedGate(sink, EventCount, i => adapter.Information("line {N}", i));
 
         await AssertDrainsBeforeCompleting(sink, () => synchronous
             ? RunOnOwnThread(adapter.Dispose)
@@ -105,7 +105,7 @@ public sealed class FastAsyncSinkDisposalTests
             NewBuilder(sink).WithHotReload().WithFastAsyncSink(128).ExportConfig());
         result.Logger.FastPathAsyncSinkOrNull.Should().NotBeNull().And.NotBeSameAs(original);
         var hotPath = result.CreateHotPathLogger();
-        FillBehindClosedGate(sink, EventCount, line => hotPath.Information(LogCategory.App, line));
+        FillBehindClosedGate(sink, EventCount, i => hotPath.Information(LogCategory.App, $"line {i}"));
 
         await AssertDrainsBeforeCompleting(sink, () => result.DisposeAsync().AsTask());
     }
@@ -176,12 +176,13 @@ public sealed class FastAsyncSinkDisposalTests
         LogBehindClosedGate(result, sink);
 
         await AssertDrainsBeforeCompleting(sink, () => owner.DisposeAsync().AsTask());
+        await owner.DisposeAsync();
 
         resource.DeliveredAtEachDispose.Should().Equal(EventCount);
     }
 
     [Fact]
-    public async Task A_second_dispose_completes_and_reports_nothing()
+    public async Task A_second_dispose_completes_and_reports_no_failure()
     {
         var sink = new GatedSink();
         sink.OpenGate();
