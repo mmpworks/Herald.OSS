@@ -117,6 +117,18 @@ public sealed class TypedArgsGuardTests
     }
 
     [Fact]
+    public void Untyped_null_reaches_the_sink()
+    {
+        var (logger, sink) = BuildPipeline();
+
+        logger.Information("{A} {B}", "a", null);
+        logger.Information(LogCategory.App, "{A} {B}", null, 5);
+        logger.Information("{A} {B}", null, null);
+
+        sink.Captured.Select(e => e.Message).Should().Equal("a null", "null 5", "null null");
+    }
+
+    [Fact]
     public void Single_LogProperty_is_a_property_where_the_span_overload_exists()
     {
         var (logger, sink) = BuildPipeline();

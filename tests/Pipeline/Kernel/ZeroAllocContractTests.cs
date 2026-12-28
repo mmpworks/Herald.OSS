@@ -162,6 +162,34 @@ public sealed class ZeroAllocContractTests : IDisposable
             "scalar slot, so primitive value-types must not box");
     }
 
+    // ── Object fallback overloads ────────────────────────────────────────
+    // An untyped null selects the overloads with object values. They store
+    // references as the typed overloads do. A value type is boxed at the call.
+
+    [Fact]
+    public void ObjectFallback_ReferenceValuesAndNull_IsZeroAlloc()
+    {
+        var logger = _result.Logger;
+        object a = A;
+
+        AllocationProbe.BytesPerIteration(
+            () => logger.Information(LogCategory.App, Template4, a, B, C, null))
+            .Should().Be(0, "a fallback call with reference values has nothing to box");
+        AllocationProbe.BytesPerIteration(
+            () => logger.Information(LogCategory.App, Template16,
+                a, B, C, D, E, F, G, H, I, J, K, L, M, N, O, null))
+            .Should().Be(0, "the 16-value fallback uses the same stack buffer");
+    }
+
+    [Fact]
+    public void ObjectFallback_ValueType_BoxesOnce()
+    {
+        var logger = _result.Logger;
+        AllocationProbe.BytesPerIteration(
+            () => logger.Information(LogCategory.App, Template4, A, B, 7, null))
+            .Should().Be(24, "the int is boxed; before the fallback this call did not compile");
+    }
+
 #if NET9_0_OR_GREATER
     // ── G2.1: Array / inline-list path, reference values ─────────────────
     // The params ReadOnlySpan<LogProperty> overload (net9.0+). A LogProperty[]
