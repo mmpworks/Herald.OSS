@@ -244,9 +244,14 @@ public sealed class FastPathAsyncSink : ILogger, IKernelSink, IAsyncDisposable
             ReportDrainEntryTenantMismatch();
         }
 
-        try
+        // The wait takes no token on purpose. Without one, the channel reuses a
+        // single waiter; with one, it allocates a waiter each time the drain goes
+        // to sleep. Shutdown still ends the wait: only DisposeAsync cancels, and
+        // it completes the writer first.
+        while (!_cts.IsCancellationRequested
+            && await _channel.Reader.WaitToReadAsync().ConfigureAwait(false))
         {
-            await foreach (var envelope in _channel.Reader.ReadAllAsync(_cts.Token).ConfigureAwait(false))
+            while (_channel.Reader.TryRead(out var envelope))
             {
                 try
                 {
@@ -270,10 +275,6 @@ public sealed class FastPathAsyncSink : ILogger, IKernelSink, IAsyncDisposable
                     _pool.Return(envelope);
                 }
             }
-        }
-        catch (OperationCanceledException)
-        {
-            // Normal shutdown.
         }
     }
 
@@ -344,9 +345,10 @@ public sealed class FastPathAsyncSink : ILogger, IKernelSink, IAsyncDisposable
     /// every queued event into the inner sink. Returns <c>true</c> when
     /// the consumer drained successfully within <paramref name="timeout"/>;
     /// <c>false</c> when the wait timed out (the consumer is still alive,
-    /// the events still in flight). Callers that need a hard cutoff after
-    /// timeout should follow up with <see cref="DisposeAsync"/>, which
-    /// cancels the consumer if drain timed out.
+    /// the events still in flight). There is no hard cutoff: after a
+    /// time-out <see cref="DisposeAsync"/> cancels, but a consumer that
+    /// has started still forwards the whole backlog, and the dispose
+    /// waits for it. An inner sink that never returns keeps it waiting.
     ///
     /// <para>
     /// <b>Idempotent.</b> Subsequent calls return immediately because the
@@ -389,8 +391,9 @@ public sealed class FastPathAsyncSink : ILogger, IKernelSink, IAsyncDisposable
         if (_disposed) return;
         _disposed = true;
 
-        // Drain first; if it times out, fall through to cancellation so
-        // the consumer task does not pin the instance forever.
+        // Drain first. After a time-out the cancel stops only a consumer
+        // that has not started yet. A started consumer forwards the rest
+        // of the backlog, and this method waits for it to end.
         if (await DrainAsync(DefaultDrainTimeout, CancellationToken.None).ConfigureAwait(false))
         {
             _cts.Dispose();

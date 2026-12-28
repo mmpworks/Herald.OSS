@@ -36,6 +36,10 @@ this project adheres to [Semantic Versioning](https://semver.org/).
   `Guid`, `decimal` and `DateTimeOffset`. It did this also for an event that the
   full queue dropped. A warm sink with a kernel inner sink now allocates 0 bytes
   on both threads for an event of up to 16 properties.
+- **The async sink no longer allocates when its drain wakes up.** Each time
+  `FastPathAsyncSink` ran out of events and waited for the next one, it
+  allocated 104 bytes on .NET 8 and .NET 9 and 96 bytes on .NET 10. An
+  application that logs a few lines at a time paid this on almost every line.
 - **`SafeCompositeLogger` no longer allocates an enumerator on its kernel
   path.** The enumerator cost 40 bytes for each event.
 - **The queue now carries a reference to a reused envelope.** Each sink keeps as
