@@ -154,12 +154,13 @@ public sealed class TypedArgsCSharp12BindingTests
     public void Compiled_call_still_names_values_from_the_argument_text()
     {
         // The template has no holes, so the names can only come from the
-        // caller-argument-expression parameters that follow the values.
+        // caller-argument-expression parameters that follow the values. The
+        // default Pascal policy raises the first letter.
         var logged = RunAgainstCapturingSink(
             "var city = \"Oslo\"; log.Information(\"no holes\", user, city);");
 
         logged.Properties.Select(p => (p.Name, p.Value)).Should().Equal(
-            ("user", (object?)"ann"), ("city", (object?)"Oslo"));
+            ("User", (object?)"ann"), ("City", (object?)"Oslo"));
     }
 
     // ─── Interceptor: does the generated method mirror the overload? ─────
@@ -235,7 +236,6 @@ public sealed class TypedArgsCSharp12BindingTests
         var logger = QuickLogBuilder.Create()
             .WithBridge(sink)
             .WithMinimumLevel("trace")
-            .WithNamingPolicy(MMP.Herald.Templating.PropertyNamingPolicy.Camel)
             .SuppressNamingPolicyAnnouncement()
             .BuildAndCommit()
             .Logger;
