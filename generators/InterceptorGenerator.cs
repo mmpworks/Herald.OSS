@@ -11,6 +11,9 @@
 // per-policy lane helpers (Pascal / Snake / Camel). Each emitted method
 // carries [MethodImpl(AggressiveInlining)] so the JIT inliner budget applies
 // per lane instead of being exhausted inside a single fused multi-lane body.
+// A call that binds to an object fallback overload (values typed `object?`,
+// see TypedArgsOverloadGenerator) gets the same methods without type
+// parameters, because an interceptor must mirror the bound signature.
 // A custom policy falls back to the runtime resolver path (the existing
 // typed-args overload) by re-calling the original method from inside the
 // dispatcher — interceptor matching is keyed by syntactic call-site location,
@@ -134,6 +137,8 @@ public sealed class InterceptorGenerator : IIncrementalGenerator
     // case-insensitively on input; the normalised PascalCase form is what
     // flows through MsBuildOptions and the build-assertion attribute.
     private const string AssertionDefault = "Default";
+
+    private const string NameGuardTypeName = "NameParameterGuard";
 
     // Task 4: method names now match the Serilog vocabulary.
     // Updated from { Info, Warn, Trace } to { Information, Warning, Verbose }.
@@ -349,6 +354,8 @@ public sealed class InterceptorGenerator : IIncrementalGenerator
 
         // Bind the call to find the actual method symbol.
         var symbolInfo = ctx.SemanticModel.GetSymbolInfo(inv, ct);
+        // A dynamic call picks its overload at run time.
+        if (symbolInfo.CandidateReason == CandidateReason.LateBound) return null;
         var methodSymbol = symbolInfo.Symbol as IMethodSymbol
             ?? symbolInfo.CandidateSymbols.OfType<IMethodSymbol>().FirstOrDefault();
         if (methodSymbol is null) return null;
@@ -358,12 +365,6 @@ public sealed class InterceptorGenerator : IIncrementalGenerator
         if (receiverType is null) return null;
         if (receiverType.ToDisplayString() != "MMP.Herald.Pipeline.StructuredLogger") return null;
         if (!string.Equals(methodSymbol.Name, methodName, StringComparison.Ordinal)) return null;
-
-        // Must be the typed-args generic overload with at least one T arg
-        // (arity 1..16). Skip zero-property overloads — they have nothing to
-        // bake. Skip exception-bearing overloads (parameter 1 is Exception).
-        if (methodSymbol.TypeArguments.Length == 0) return null;
-        if (methodSymbol.TypeArguments.Length > 16) return null;
 
         // Inspect the method parameters to determine shape (category-less vs
         // category-bearing) and to confirm trailing CAE string? params.
@@ -390,13 +391,21 @@ public sealed class InterceptorGenerator : IIncrementalGenerator
         if (templateParamIndex >= parameters.Length) return null;
         if (parameters[templateParamIndex].Type.SpecialType != SpecialType.System_String) return null;
 
-        // After the template: N values, one NameParameterGuard, N CAE names.
-        // The method must have 3 + 2*N parameters (or 2 + 2*N for
-        // category-less). Anything else means this isn't the typed-args
-        // overload we recognize.
-        var arity = methodSymbol.TypeArguments.Length;
-        var expectedParamCount = templateParamIndex + 1 + arity + 1 + arity;
-        if (parameters.Length != expectedParamCount) return null;
+        // After the template: N values, one NameParameterGuard, N CAE names,
+        // with N in 1..16. The guard marks a typed-args overload, generic or
+        // object fallback. Anything else has no names to bake.
+        var firstValueIndex = templateParamIndex + 1;
+        var guardIndex = -1;
+        for (var i = firstValueIndex; i < parameters.Length && guardIndex < 0; i++)
+        {
+            if (parameters[i].Type.Name == NameGuardTypeName) guardIndex = i;
+        }
+        var arity = guardIndex - firstValueIndex;
+        if (arity is < 1 or > 16) return null;
+        if (parameters.Length != guardIndex + 1 + arity) return null;
+
+        var objectValues = !methodSymbol.IsGenericMethod;
+        if (!objectValues && methodSymbol.TypeArguments.Length != arity) return null;
 
         // Resolve the call-site source position FROM THE ARGUMENT, not from
         // the invocation itself. C# interceptor matching uses the position of
@@ -414,8 +423,8 @@ public sealed class InterceptorGenerator : IIncrementalGenerator
         // Template must be a string literal — non-literal templates can't be
         // resolved at build time, so they stay on the runtime path.
         var args = inv.ArgumentList.Arguments;
-        if (args.Count <= templateParamIndex) return null;
-        var templateArgExpr = args[templateParamIndex].Expression;
+        var templateArgExpr = ArgumentFor(args, parameters, templateParamIndex);
+        if (templateArgExpr is null) return null;
         var templateConst = ctx.SemanticModel.GetConstantValue(templateArgExpr, ct);
         if (!templateConst.HasValue || templateConst.Value is not string templateLiteral)
         {
@@ -442,38 +451,48 @@ public sealed class InterceptorGenerator : IIncrementalGenerator
         // The literal bake cannot honour that name either.
         if (args.Count > templateParamIndex + 1 + arity) return null;
 
-        // Caller-argument-expression names: pull from the syntactic args
-        // following the template. The compiler will pass these as the CAE
+        // Caller-argument-expression names: pull from the syntactic argument
+        // of each value parameter. The compiler will pass these as the CAE
         // strings; we extract them at build time so the baked literals
         // match what the runtime resolver would have seen.
         var argExprBuilder = ImmutableArray.CreateBuilder<string>(arity);
         for (var i = 0; i < arity; i++)
         {
-            var syntacticIndex = templateParamIndex + 1 + i;
-            if (syntacticIndex >= args.Count) return null;
-            argExprBuilder.Add(args[syntacticIndex].Expression.ToString());
+            var valueExpr = ArgumentFor(args, parameters, firstValueIndex + i);
+            if (valueExpr is null) return null;
+            argExprBuilder.Add(valueExpr.ToString());
         }
         var argExprs = argExprBuilder.MoveToImmutable();
-
-        // Typed-arg type names — fully-qualified so the emitted interceptor
-        // signature matches across namespaces.
-        var typeArgBuilder = ImmutableArray.CreateBuilder<string>(arity);
-        foreach (var t in methodSymbol.TypeArguments)
-        {
-            typeArgBuilder.Add(t.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat));
-        }
-        var typeArgs = typeArgBuilder.MoveToImmutable();
 
         return new CallSiteModel(
             MethodName: methodName,
             HasCategory: hasCategory,
             Arity: arity,
-            TypeArgs: typeArgs,
+            ObjectValues: objectValues,
             ArgExpressions: argExprs,
             Template: templateLiteral,
             FilePath: filePath,
             Line: line,
             Column: column);
+    }
+
+    // The expression that fills the parameter at parameterIndex. Named
+    // arguments can stand in any order, so the position alone is not enough.
+    private static ExpressionSyntax? ArgumentFor(
+        SeparatedSyntaxList<ArgumentSyntax> args,
+        ImmutableArray<IParameterSymbol> parameters,
+        int parameterIndex)
+    {
+        var parameterName = parameters[parameterIndex].Name;
+        for (var i = 0; i < args.Count; i++)
+        {
+            var name = args[i].NameColon?.Name.Identifier.ValueText;
+            if (name is null ? i == parameterIndex : name == parameterName)
+            {
+                return args[i].Expression;
+            }
+        }
+        return null;
     }
 
     // -- Emission --------------------------------------------------------
@@ -588,7 +607,7 @@ public sealed class InterceptorGenerator : IIncrementalGenerator
 
         // public static void Intercepted_<id>...<T1, ..., Tn>(this StructuredLogger logger, ...)
         sb.Append("        public static void Intercepted_").Append(siteIndex);
-        EmitTypeParameterList(sb, site.Arity);
+        EmitTypeParameterList(sb, site);
         sb.AppendLine("(");
         sb.AppendLine("            this global::MMP.Herald.Pipeline.StructuredLogger logger,");
         if (site.HasCategory)
@@ -599,12 +618,13 @@ public sealed class InterceptorGenerator : IIncrementalGenerator
         for (var i = 0; i < site.Arity; i++)
         {
             sb.Append(",").AppendLine();
-            sb.Append("            T").Append(i + 1).Append(" arg").Append(i + 1);
+            sb.Append("            ");
+            EmitValueParameter(sb, site, i);
         }
         EmitNameGuardParameter(sb);
         // Trailing CAE parameters mirror the intercepted method so the
-        // interceptor signature is binding-equivalent. We never read them
-        // (the literals are baked) but they must be present.
+        // interceptor signature is binding-equivalent. The built-in lanes use
+        // baked literals; only the custom-policy branch reads them.
         for (var i = 0; i < site.Arity; i++)
         {
             sb.Append(",").AppendLine();
@@ -636,13 +656,19 @@ public sealed class InterceptorGenerator : IIncrementalGenerator
         // this call lives at a different syntactic position (here in the
         // generated file) than the original call site, so its interceptor
         // does not re-fire. The runtime resolver path takes over for any
-        // IPropertyNamingPolicy outside Pascal / Snake / Camel.
+        // IPropertyNamingPolicy outside Pascal / Snake / Camel. The names carry
+        // the argument text of the original call; without them the policy would
+        // see "arg1", "arg2" from this file.
         sb.Append("            logger.").Append(site.MethodName).Append('(');
         if (site.HasCategory) sb.Append("category, ");
         sb.Append("template");
         for (var i = 0; i < site.Arity; i++)
         {
             sb.Append(", arg").Append(i + 1);
+        }
+        for (var i = 1; i <= site.Arity; i++)
+        {
+            sb.Append(", name").Append(i).Append(": name").Append(i);
         }
         sb.AppendLine(");");
         sb.AppendLine("        }");
@@ -715,7 +741,7 @@ public sealed class InterceptorGenerator : IIncrementalGenerator
 
         // Interceptor signature mirrors the intercepted typed-args overload.
         sb.Append("        public static void Intercepted_").Append(siteIndex);
-        EmitTypeParameterList(sb, site.Arity);
+        EmitTypeParameterList(sb, site);
         sb.AppendLine("(");
         sb.AppendLine("            this global::MMP.Herald.Pipeline.StructuredLogger logger,");
         if (site.HasCategory)
@@ -726,7 +752,8 @@ public sealed class InterceptorGenerator : IIncrementalGenerator
         for (var i = 0; i < site.Arity; i++)
         {
             sb.Append(",").AppendLine();
-            sb.Append("            T").Append(i + 1).Append(" arg").Append(i + 1);
+            sb.Append("            ");
+            EmitValueParameter(sb, site, i);
         }
         EmitNameGuardParameter(sb);
         // Trailing CAE parameters: present for binding-equivalence with the
@@ -789,18 +816,26 @@ public sealed class InterceptorGenerator : IIncrementalGenerator
     }
 
     // Generic-type-parameter list shared by dispatcher + lane methods.
-    // Emits "<T1, T2, ..., Tn>" (no surrounding spaces) when arity > 0, or
-    // nothing for arity 0.
-    private static void EmitTypeParameterList(StringBuilder sb, int arity)
+    // Emits "<T1, T2, ..., Tn>" (no surrounding spaces), or nothing for an
+    // object fallback.
+    private static void EmitTypeParameterList(StringBuilder sb, CallSiteModel site)
     {
-        if (arity == 0) return;
+        if (site.ObjectValues) return;
         sb.Append('<');
-        for (var i = 0; i < arity; i++)
+        for (var i = 0; i < site.Arity; i++)
         {
             if (i > 0) sb.Append(", ");
             sb.Append('T').Append(i + 1);
         }
         sb.Append('>');
+    }
+
+    // Emits "T1 arg1", or "object? arg1" for an object fallback.
+    private static void EmitValueParameter(StringBuilder sb, CallSiteModel site, int index)
+    {
+        if (site.ObjectValues) sb.Append("object?");
+        else sb.Append('T').Append(index + 1);
+        sb.Append(" arg").Append(index + 1);
     }
 
     // Emits one if-branch in the dispatcher:
@@ -810,7 +845,7 @@ public sealed class InterceptorGenerator : IIncrementalGenerator
         string policyName, string policyEnumValue)
     {
         sb.Append("            if (kind == ").Append(policyEnumValue).Append(") { Lane_").Append(policyName).Append('_').Append(siteIndex);
-        EmitTypeParameterList(sb, site.Arity);
+        EmitTypeParameterList(sb, site);
         sb.Append("(logger, ");
         if (site.HasCategory) sb.Append("category, ");
         sb.Append("template");
@@ -839,7 +874,7 @@ public sealed class InterceptorGenerator : IIncrementalGenerator
             sb.AppendLine("        [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]");
         }
         sb.Append("        private static void Lane_").Append(policyName).Append('_').Append(siteIndex);
-        EmitTypeParameterList(sb, site.Arity);
+        EmitTypeParameterList(sb, site);
         sb.AppendLine("(");
         sb.AppendLine("            global::MMP.Herald.Pipeline.StructuredLogger logger,");
         if (site.HasCategory)
@@ -850,7 +885,8 @@ public sealed class InterceptorGenerator : IIncrementalGenerator
         for (var i = 0; i < site.Arity; i++)
         {
             sb.Append(",").AppendLine();
-            sb.Append("            T").Append(i + 1).Append(" arg").Append(i + 1);
+            sb.Append("            ");
+            EmitValueParameter(sb, site, i);
         }
         sb.AppendLine(")");
         sb.AppendLine("        {");
@@ -984,7 +1020,8 @@ public sealed class InterceptorGenerator : IIncrementalGenerator
         string MethodName,
         bool HasCategory,
         int Arity,
-        ImmutableArray<string> TypeArgs,
+        // True for an object fallback overload: no type parameters.
+        bool ObjectValues,
         ImmutableArray<string> ArgExpressions,
         string Template,
         string FilePath,
