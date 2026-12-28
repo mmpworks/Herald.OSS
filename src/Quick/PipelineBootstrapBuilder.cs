@@ -148,13 +148,11 @@ public sealed class PipelineBootstrapBuilder
     /// </param>
     /// <param name="enabled">Armed state. Defaults to false (button visible, toggle off).</param>
     /// <param name="bufferSize">
-    /// Ring-buffer capacity. Null keeps the canonical 200-event default;
-    /// other values require Pro edition (the configurability gate runs on the
-    /// Core side, not in this builder).
+    /// Ring-buffer capacity. Null keeps the 200-event default.
     /// </param>
     /// <param name="triggerLevel">
     /// Level NAME at-or-above which the buffer drains. Null keeps the
-    /// canonical "Error" default; other values require Pro edition.
+    /// "Error" default.
     /// </param>
     public PipelineBootstrapBuilder WithFlightRecorder(
         string levelName,

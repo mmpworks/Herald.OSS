@@ -48,9 +48,42 @@ public class FlightRecorderBenchmarks
     private QuickLogResult _result = null!;
     private QuickLogResult _baseline = null!;
 
+    // Counts deliveries, so Setup can prove that the recorder keeps events
+    // before anything is timed. The 2026-05-14 run timed rejected events.
+    private sealed class CountingSink : ILogger
+    {
+        public int Count;
+        public void Log(LogEvent logEvent) => Count++;
+        public System.Threading.Tasks.ValueTask LogAsync(
+            LogEvent logEvent, System.Threading.CancellationToken cancellationToken = default)
+        {
+            Count++;
+            return default;
+        }
+    }
+
+    private static void VerifyRecorderKeepsEvents()
+    {
+        var sink = new CountingSink();
+        var probe = QuickLogBuilder.Create()
+            .WithBridge(sink)
+            .WithFlightRecorder(bufferSize: 200, triggerLevel: "error")
+            .WithMinimumLevel("warn")
+            .BuildAndCommit();
+        for (var i = 0; i < 5; i++) probe.Logger.Debug(LogCategory.App, "below-floor {N}", i);
+        var before = sink.Count;
+        probe.Logger.Error(LogCategory.App, "trigger {N}", 1);
+        DisposeAsync(probe);
+        if (before != 0 || sink.Count != 6)
+            throw new System.InvalidOperationException(
+                $"Recorder check failed: {before} events before the trigger (want 0), {sink.Count} after (want 6).");
+    }
+
     [GlobalSetup]
     public void Setup()
     {
+        VerifyRecorderKeepsEvents();
+
         // Pipeline with the recorder: below-warn events go into the
         // 200-slot ring buffer; error and above trigger the dump.
         _result = QuickLogBuilder.Create()

@@ -115,7 +115,10 @@ public static class JsonConfiguredLoggingBootstrapFactory
             // Carry external-event-injection consent from the JSON-mapped policy
             // through this re-projection so a JSON-driven build / reload preserves
             // it. See docs/design/external-event-injection-switch.md.
-            allowExternalEventInjection: runtimeConfiguration.PipelinePolicy.AllowExternalEventInjection);
+            allowExternalEventInjection: runtimeConfiguration.PipelinePolicy.AllowExternalEventInjection)
+        {
+            FlightRecorderPolicy = runtimeConfiguration.PipelinePolicy.FlightRecorderPolicy,
+        };
 
         return new LoggingBootstrap(
             dateTimeProvider: dateTimeProvider,

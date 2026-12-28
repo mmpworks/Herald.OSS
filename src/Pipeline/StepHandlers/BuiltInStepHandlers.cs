@@ -169,7 +169,8 @@ internal sealed class FlightRecorderStepHandler : IPipelineStepHandler
             context.LevelRegistry,
             policy.MinimumLevel,
             policy.TriggerLevel,
-            policy.BufferSize);
+            policy.BufferSize,
+            context.RecorderLevelGate);
         context.Builder.SetPipeline(recorder);
         context.PipelineAccessor?.Register(recorder);
     }

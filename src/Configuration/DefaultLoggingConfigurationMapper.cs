@@ -360,11 +360,6 @@ public sealed class DefaultLoggingConfigurationMapper : ILoggingConfigurationMap
     // null MinimumLevel inherits the pipeline minimum (so the recorder
     // captures everything below the normal threshold). null TriggerLevel
     // inherits "error" — the conventional flush trigger.
-    //
-    // The decorator is Community-tier (free), but the canonical shape is
-    // locked: bufferSize 200, no minimum-level override, null-or-"error"
-    // trigger. Any deviation requires Pro; the gate fires here so JSON
-    // config and the fluent builder share one enforcement point.
     private static FlightRecorderPolicy? MapFlightRecorderPolicy(
         JsonFlightRecorderConfig? config,
         LogLevel pipelineMinimumLevel,

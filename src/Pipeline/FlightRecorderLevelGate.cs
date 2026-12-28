@@ -1,0 +1,120 @@
+#nullable enable
+
+using MMP.Herald.Configuration;
+using MMP.Herald.Events;
+using MMP.Herald.Filters;
+using MMP.Herald.Levels;
+
+namespace MMP.Herald.Pipeline;
+
+/// <summary>
+/// Sorts an event into one of three outcomes for a pipeline that has a flight
+/// recorder: show it now, hold it for the next trigger, or discard it.
+///
+/// <para>
+/// The recorder owns the level decision because replayed events are, by
+/// definition, below the level that normally passes. A level filter after the
+/// recorder would discard them a second time. Every other filter (sampling,
+/// custom predicates) stays in the filtering step and still sees replayed events.
+/// </para>
+/// </summary>
+internal sealed class FlightRecorderLevelGate
+{
+    private readonly ILogLevelRegistry _registry;
+    private readonly ILogFilter _levelFilter;
+    private readonly LogLevel? _shownFrom;
+    private Kernel.FastPathDynamicLevel? _liveLevel;
+
+    private FlightRecorderLevelGate(
+        ILogLevelRegistry registry, ILogFilter levelFilter, LogLevel? shownFrom, LogLevel captureFloor)
+    {
+        _registry = registry;
+        _levelFilter = levelFilter;
+        _shownFrom = shownFrom;
+        CaptureFloor = captureFloor;
+    }
+
+    /// <summary>Lowest level the recorder holds. The logger's entry gate opens to this level.</summary>
+    public LogLevel CaptureFloor { get; }
+
+    /// <summary>
+    /// The runtime switch from WithFastDynamicLevel. Without a recorder it
+    /// rejects events at the logger's entry. With one it lives here, so an event
+    /// it rejects is held instead of lost.
+    /// </summary>
+    public Kernel.FastPathDynamicLevel? LiveLevel
+    {
+        get => System.Threading.Volatile.Read(ref _liveLevel);
+        set => System.Threading.Volatile.Write(ref _liveLevel, value);
+    }
+
+    public bool Shows(LogEvent logEvent)
+    {
+        if (_shownFrom is not null && !_registry.IsAtOrAbove(logEvent.Level, _shownFrom)) return false;
+        if (LiveLevel is { } live && !live.ShouldAccept(logEvent.Category, logEvent.Level)) return false;
+        return _levelFilter.Allow(logEvent);
+    }
+
+    public bool Holds(LogEvent logEvent) => _registry.IsAtOrAbove(logEvent.Level, CaptureFloor);
+
+    /// <summary>
+    /// Returns the gate, or <c>null</c> when no recorder is configured or the
+    /// strategy places it after filtering. In that second case the recorder
+    /// cannot see below-minimum events and PipelineStrategy.Validate warns.
+    /// </summary>
+    public static FlightRecorderLevelGate? TryCreate(
+        ILogLevelRegistry registry, LogPipelinePolicy policy, ILogFilter levelFilter)
+    {
+        if (policy.FlightRecorderPolicy is not { } recorder || !RecorderSeesEventsFirst(policy.Strategy)) return null;
+
+        // A recorder level ABOVE the pipeline minimum means: show from the
+        // recorder level, hold down to the pipeline minimum. Otherwise the
+        // pipeline minimum is what shows, and everything below it is held.
+        var pipelineMinimumIsFloor = !registry.IsAtOrAbove(policy.MinimumLevel, recorder.MinimumLevel);
+        var captureFloor = pipelineMinimumIsFloor ? policy.MinimumLevel : LowestLevel(registry, policy.MinimumLevel);
+
+        // Null when the level filter alone decides. A fixed level here would
+        // override a filter that a runtime switch has lowered.
+        var shownFrom = pipelineMinimumIsFloor ? recorder.MinimumLevel : null;
+
+        return new FlightRecorderLevelGate(registry, levelFilter, shownFrom, captureFloor);
+    }
+
+    /// <summary>
+    /// Adds the recorder step to the strategy when a recorder is configured and
+    /// the strategy omits it. Returns the same policy when nothing changes.
+    /// </summary>
+    public static LogPipelinePolicy EnsureStep(LogPipelinePolicy policy)
+    {
+        if (policy.FlightRecorderPolicy is null) return policy;
+
+        var strategy = policy.Strategy ?? PipelineStrategy.Default();
+        foreach (var step in strategy.Steps)
+        {
+            if (step == PipelineStep.FlightRecorder) return policy;
+        }
+
+        return policy with { Strategy = strategy.WithStepBefore(PipelineStep.FlightRecorder, PipelineStep.Filtering) };
+    }
+
+    private static bool RecorderSeesEventsFirst(PipelineStrategy? strategy)
+    {
+        if (strategy is null) return false;
+        foreach (var step in strategy.Steps)
+        {
+            if (step == PipelineStep.FlightRecorder) return true;
+            if (step == PipelineStep.Filtering) return false;
+        }
+        return false;
+    }
+
+    private static LogLevel LowestLevel(ILogLevelRegistry registry, LogLevel fallback)
+    {
+        var lowest = fallback;
+        foreach (var registered in registry.GetRegisteredLevels())
+        {
+            if (registry.IsBelow(registered.Level, lowest)) lowest = registered.Level;
+        }
+        return lowest;
+    }
+}
