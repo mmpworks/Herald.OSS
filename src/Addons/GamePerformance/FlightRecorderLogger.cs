@@ -34,6 +34,22 @@ public sealed class FlightRecorderLogger : ILogger, MMP.Herald.Pipeline.ICompone
     private readonly object _sync = new();
     private readonly LinkedList<LogEvent> _buffer = new();
 
+    // Set by the pipeline factory. Null for a recorder built by hand, which
+    // shows events at or above _minimumLevel and holds everything below it.
+    private readonly Pipeline.FlightRecorderLevelGate? _levelGate;
+
+    internal FlightRecorderLogger(
+        ILogger inner,
+        ILogLevelRegistry levelRegistry,
+        LogLevel minimumLevel,
+        LogLevel triggerLevel,
+        int bufferSize,
+        Pipeline.FlightRecorderLevelGate? levelGate)
+        : this(inner, levelRegistry, minimumLevel, triggerLevel, bufferSize)
+    {
+        _levelGate = levelGate;
+    }
+
     public FlightRecorderLogger(
         ILogger inner,
         ILogLevelRegistry levelRegistry,
@@ -56,7 +72,8 @@ public sealed class FlightRecorderLogger : ILogger, MMP.Herald.Pipeline.ICompone
     {
         ArgumentNullException.ThrowIfNull(logEvent);
 
-        var isAboveMinimum = _levelRegistry.IsAtOrAbove(logEvent.Level, _minimumLevel);
+        var isAboveMinimum = _levelGate?.Shows(logEvent)
+            ?? _levelRegistry.IsAtOrAbove(logEvent.Level, _minimumLevel);
         var isTrigger = _levelRegistry.IsAtOrAbove(logEvent.Level, _triggerLevel);
 
         if (isTrigger)
@@ -71,6 +88,8 @@ public sealed class FlightRecorderLogger : ILogger, MMP.Herald.Pipeline.ICompone
             _inner.Log(logEvent);
             return;
         }
+
+        if (_levelGate is not null && !_levelGate.Holds(logEvent)) return;
 
         // Below minimum - buffer it instead of discarding
         BufferEvent(logEvent);

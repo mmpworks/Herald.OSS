@@ -169,7 +169,8 @@ public sealed class QuickLogResult : System.IAsyncDisposable
         Levels.LogLevel? minimumLevel = null) =>
         new(_bootstrapResult.SwappableLogger?.Current ?? Logger.Pipeline,
             _timeProvider, LevelRegistry,
-            minimumLevel ?? MinimumLevel,
+            // With a flight recorder the entry level is the lowest level it holds.
+            minimumLevel ?? Logger.RecorderEntryLevelOrNull ?? MinimumLevel,
             // Sibling StructuredLogger — HotPathLogger reads
             // KernelOrNull from it per-call to pick the kernel
             // fast path when the pipeline is kernel-eligible.
