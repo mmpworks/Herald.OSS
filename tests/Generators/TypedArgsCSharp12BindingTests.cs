@@ -390,21 +390,155 @@ public sealed class TypedArgsCSharp12BindingTests
     }
 
     [Theory]
-    [InlineData("log.Information(\"{A} {B}\", \"a\", null);")]
-    [InlineData("log.Information(LogCategory.App, \"{A} {B}\", \"a\", null);")]
-    [InlineData("object other = 1; log.Information(\"{A} {B}\", other, other);")]
-    [InlineData("object other = 1; log.Information(LogCategory.App, \"{A}\", other);")]
     [InlineData("dynamic? v = null; log.Information(\"{A} {B}\", \"a\", v);")]
     [InlineData("dynamic v = \"b\"; log.Information(\"{A} {B}\", \"a\", v);")]
-    public void Fallback_or_dynamic_call_is_not_intercepted(string body)
+    [InlineData("dynamic v = \"b\"; log.Information(\"{A}\", v);")]
+    [InlineData("dynamic v = \"b\"; log.Information(LogCategory.App, \"{A}\", v);")]
+    public void Dynamic_call_is_not_intercepted(string body)
     {
-        // The generator emits generic interceptors only. One of those on a
-        // fallback call has the wrong signature (CS9144). A dynamic call has no
-        // overload at compile time.
+        // A dynamic call has no overload at compile time.
         var updated = RunInterceptorGenerator(Compile(body));
 
         Errors(updated).Should().BeEmpty();
         InterceptorsIn(updated).Should().BeEmpty();
+    }
+
+    [Theory]
+    [MemberData(nameof(InterceptedArityAndForm))]
+    public void Interceptor_of_a_fallback_call_mirrors_the_object_overload(int arity, bool withCategory)
+    {
+        // At C# 12 a call whose values are all of type object binds to the
+        // fallback. A generic interceptor has the wrong signature for it (CS9144).
+        var category = withCategory ? "LogCategory.App, " : string.Empty;
+        var values = string.Join(", ", Enumerable.Repeat("other", arity));
+        var call = $"log.Information({category}\"text\", {values});";
+        var caller = Compile("object other = 1; " + call);
+        var bound = BoundOverload(caller, call);
+        bound.IsGenericMethod.Should().BeFalse();
+
+        var updated = RunInterceptorGenerator(caller);
+
+        Errors(updated).Should().BeEmpty();
+        var interceptor = InterceptorsIn(updated)
+            .Should().ContainSingle("the generator must intercept the call").Subject;
+        interceptor.IsGenericMethod.Should().BeFalse();
+        interceptor.Parameters.Skip(1).Select(p => p.Type.ToDisplayString())
+            .Should().Equal(bound.Parameters.Select(p => p.Type.ToDisplayString()));
+        EmitCaller(updated);
+    }
+
+    [Fact]
+    public void First_intercepted_fallback_call_of_a_template_allocates_nothing()
+    {
+        BytesOf("log.Information(\"first {A} {B}\", other, other);").Should().Be(0);
+        BytesOf("log.Information(LogCategory.App, \"first16\", "
+            + string.Join(", ", Enumerable.Repeat("other", 16)) + ");").Should().Be(0);
+    }
+
+    [Fact]
+    public void Intercepted_fallback_call_allocates_nothing_when_the_name_cache_is_full()
+    {
+        var policy = MMP.Herald.Templating.PropertyNamingPolicy.Pascal;
+        for (var i = 0; MMP.Herald.Templating.NameResolverCache.Count < MMP.Herald.Templating.NameResolverCache.CapacityLimit; i++)
+        {
+            // Only interned templates enter the cache.
+            MMP.Herald.Templating.NameResolverCache.Resolve(
+                policy, string.Intern($"fill {i}"), ReadOnlySpan<string>.Empty);
+        }
+
+        try
+        {
+            BytesOf("log.Information(\"late {A} {B}\", other, other);").Should().Be(0);
+        }
+        finally
+        {
+            MMP.Herald.Templating.NameResolverCache.Reset();
+        }
+    }
+
+    [Fact]
+    public void One_template_with_one_then_two_object_values_logs_both_events()
+    {
+        // The run-time name cache has no arity in its key. An intercepted call
+        // does not use that cache.
+        var sink = new CapturingBridge();
+
+        RunIntercepted("object other = 1; log.Information(\"{X} {Y}\", other); log.Information(\"{X} {Y}\", other, other);",
+            BuildLogger(sink, policy: null));
+
+        sink.Captured.Select(e => e.Message).Should().Equal("1 {Y}", "1 1");
+    }
+
+    public static IEnumerable<object[]> FallbackBodies() =>
+        from policy in new[] { "pascal", "camel", "snake", "custom" }
+        from arguments in new[]
+        {
+            "\"no holes\", other, other",
+            "LogCategory.App, \"no holes\", other",
+            "\"no holes\", user, null",
+            "\"no holes\", null, \"UserId\"",
+            "\"no holes\", null",
+            "\"{UserId} {CityName}\", user, null",
+            "\"no holes\", arg2: null, arg1: user",
+            "LogCategory.App, \"no holes\", arg2: other, arg1: null",
+            "arg1: null, template: \"{UserId}\"",
+            "\"no holes\", other, other, name1: \"First\"",
+            "\"no holes\", other, default, \"First\"",
+            "\"no holes\", null, default",
+        }
+        select new object[] { policy, arguments };
+
+    [Theory]
+    [MemberData(nameof(FallbackBodies))]
+    public void Fallback_call_logs_the_same_with_and_without_the_interceptor(string policy, string arguments)
+    {
+        var body = $"object other = 1; log.Information({arguments});";
+        MMP.Herald.Templating.IPropertyNamingPolicy active = policy switch
+        {
+            "pascal" => MMP.Herald.Templating.PropertyNamingPolicy.Pascal,
+            "camel" => MMP.Herald.Templating.PropertyNamingPolicy.Camel,
+            "snake" => MMP.Herald.Templating.PropertyNamingPolicy.Snake,
+            _ => new BracketPolicy(),
+        };
+        var intercepted = new CapturingBridge();
+
+        var plain = RunAgainstCapturingSink(body, active);
+        RunIntercepted(body, BuildLogger(intercepted, active));
+
+        var logged = intercepted.Captured.Should().ContainSingle().Subject;
+        logged.Properties.Select(p => (p.Name, p.Value))
+            .Should().Equal(plain.Properties.Select(p => (p.Name, p.Value)));
+        logged.Message.Should().Be(plain.Message);
+    }
+
+    [Fact]
+    public void Generated_names_follow_the_parameter_and_not_the_argument_position()
+    {
+        // The pinned Roslyn cannot emit a generic interceptor, so this reads the text.
+        var updated = RunInterceptorGenerator(Compile(
+            "var city = \"Oslo\"; log.Information(\"no holes\", arg2: city, arg1: user);"));
+
+        updated.SyntaxTrees.Select(t => t.ToString()).Should().ContainSingle(t => t.Contains("Lane_Pascal_0"))
+            .Which.Should().Contain("LogPropertyCompact.From(\"User\", arg1)")
+            .And.Contain("LogPropertyCompact.From(\"City\", arg2)");
+    }
+
+    // A policy that is not built in, so the interceptor takes its last branch.
+    private sealed class BracketPolicy : MMP.Herald.Templating.IPropertyNamingPolicy
+    {
+        public string Id => "bracket";
+
+        public string[] ResolveAll(
+            ReadOnlySpan<MMP.Herald.Templating.MessageTemplateToken.Property> tokens,
+            ReadOnlySpan<string> argExprs)
+        {
+            var names = new string[argExprs.Length];
+            for (var i = 0; i < names.Length; i++)
+            {
+                names[i] = $"[{(i < tokens.Length ? tokens[i].Name : argExprs[i])}]";
+            }
+            return names;
+        }
     }
 
     // ─── Harness ─────────────────────────────────────────────────────────
@@ -454,24 +588,64 @@ public sealed class TypedArgsCSharp12BindingTests
         var compilation = Compile(body);
         Errors(compilation).Should().BeEmpty($"`{body}` must compile at C# 12");
 
-        using var image = new MemoryStream();
-        compilation.Emit(image).Diagnostics
-            .Where(d => d.Severity == DiagnosticSeverity.Error)
-            .Should().BeEmpty("the caller assembly must emit");
-        var run = Assembly.Load(image.ToArray())
-            .GetType("Caller")!.GetMethod("Run", BindingFlags.Public | BindingFlags.Static)!;
-
         var sink = new CapturingBridge();
+        Run(EmitCaller(compilation), BuildLogger(sink, policy));
+
+        return sink.Captured.Should().ContainSingle().Subject;
+    }
+
+    private static Type RunIntercepted(string body, StructuredLogger logger)
+    {
+        var updated = RunInterceptorGenerator(Compile(body));
+        Errors(updated).Should().BeEmpty($"`{body}` must compile with its interceptors");
+        var caller = EmitCaller(updated);
+        Run(caller, logger);
+        return caller;
+    }
+
+    // Bytes that one call allocates the first time it runs. A call before it
+    // with another template warms the path.
+    private static long BytesOf(string call)
+    {
+        var logger = QuickLogBuilder.Create()
+            .WithNullSink()
+            .WithMinimumLevel("trace")
+            .SuppressNamingPolicyAnnouncement()
+            .BuildAndCommit()
+            .Logger;
+        var caller = RunIntercepted($$"""
+            object other = "o";
+            log.Information("warm {A} {B}", other, other);
+            Bytes = System.GC.GetAllocatedBytesForCurrentThread();
+            {{call}}
+            Bytes = System.GC.GetAllocatedBytesForCurrentThread() - Bytes;
+            """, logger);
+        return (long)caller.GetField("Bytes")!.GetValue(null)!;
+    }
+
+    private static StructuredLogger BuildLogger(
+        CapturingBridge sink, MMP.Herald.Templating.IPropertyNamingPolicy? policy)
+    {
         var builder = QuickLogBuilder.Create()
             .WithBridge(sink)
             .WithMinimumLevel("trace")
             .SuppressNamingPolicyAnnouncement();
         if (policy is not null) builder = builder.WithNamingPolicy(policy);
-        var logger = builder.BuildAndCommit().Logger;
-        run.Invoke(null, new object[] { logger });
-
-        return sink.Captured.Should().ContainSingle().Subject;
+        return builder.BuildAndCommit().Logger;
     }
+
+    private static Type EmitCaller(Compilation compilation)
+    {
+        using var image = new MemoryStream();
+        compilation.Emit(image).Diagnostics
+            .Where(d => d.Severity == DiagnosticSeverity.Error)
+            .Should().BeEmpty("the caller assembly must emit");
+        return Assembly.Load(image.ToArray()).GetType("Caller")!;
+    }
+
+    private static void Run(Type caller, StructuredLogger logger) =>
+        caller.GetMethod("Run", BindingFlags.Public | BindingFlags.Static)!
+            .Invoke(null, new object[] { logger });
 
     private static readonly CSharpParseOptions ParseOptions =
         new CSharpParseOptions(LanguageVersion.CSharp12).WithFeatures(new[]
@@ -488,6 +662,8 @@ public sealed class TypedArgsCSharp12BindingTests
 
             public static class Caller
             {
+                public static long Bytes;
+
                 public static void Run(StructuredLogger log)
                 {
                     string user = "ann";
