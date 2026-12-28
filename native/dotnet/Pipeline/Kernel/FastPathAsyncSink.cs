@@ -244,9 +244,14 @@ public sealed class FastPathAsyncSink : ILogger, IKernelSink, IAsyncDisposable
             ReportDrainEntryTenantMismatch();
         }
 
-        try
+        // The wait takes no token on purpose. Without one, the channel reuses a
+        // single waiter; with one, it allocates a waiter each time the drain goes
+        // to sleep. Shutdown still ends the wait: only DisposeAsync cancels, and
+        // it completes the writer first.
+        while (!_cts.IsCancellationRequested
+            && await _channel.Reader.WaitToReadAsync().ConfigureAwait(false))
         {
-            await foreach (var envelope in _channel.Reader.ReadAllAsync(_cts.Token).ConfigureAwait(false))
+            while (_channel.Reader.TryRead(out var envelope))
             {
                 try
                 {
@@ -270,10 +275,6 @@ public sealed class FastPathAsyncSink : ILogger, IKernelSink, IAsyncDisposable
                     _pool.Return(envelope);
                 }
             }
-        }
-        catch (OperationCanceledException)
-        {
-            // Normal shutdown.
         }
     }
 
