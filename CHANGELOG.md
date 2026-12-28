@@ -39,6 +39,9 @@ this project adheres to [Semantic Versioning](https://semver.org/).
   `Silent` or `PiiSensitive` value, as they do for `{x}`. Before, they printed
   it on a pipeline that does not use the kernel path. Structured output still
   carries the value.
+- **The `{Properties}` token of an output template leaves out a `PiiSensitive`
+  property.** Before, a text file sink with such a template wrote its name and
+  value. A `Silent` property still shows in `{Properties}`, as before.
 - **An enricher that replaces a property keeps the visibility tag.**
   `UpsertProperty`, and `AddOrUpdateProperty` in a Serilog enricher, removed the
   tag. A `Silent` or `PiiSensitive` value then showed in message text. A new
