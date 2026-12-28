@@ -8,6 +8,7 @@ using MMP.Herald;
 using MMP.Herald.Events;
 using MMP.Herald.Failures;
 using MMP.Herald.Levels;
+using MMP.Herald.OSS.Tests.TestSupport;
 using MMP.Herald.Pipeline;
 using MMP.Herald.Pipeline.Kernel;
 using MMP.Herald.Templating;
@@ -36,6 +37,7 @@ namespace MMP.Herald.OSS.Tests.Pipeline;
 ///    all-default-axes and would NOT catch an axes-loss; these vectors do.
 /// 5. Failure isolation is preserved: one throwing child does not stop the
 ///    others, and AuditLogFailureException still propagates.
+/// 6. The fan-out itself allocates nothing when every child is a kernel sink.
 /// </summary>
 public sealed class SafeCompositeLoggerKernelPathTests
 {
@@ -59,6 +61,23 @@ public sealed class SafeCompositeLoggerKernelPathTests
         var composite = new SafeCompositeLogger(new ILogger[] { new CollectingKernelSink() });
         composite.Should().BeAssignableTo<IKernelSink>(
             "the async drain dispatches the buffer through IKernelSink to stay 0-alloc");
+    }
+
+    // The pipeline factory hands the composite a List, and looping over a List
+    // through IReadOnlyList boxes its enumerator (40 bytes on x64) on every
+    // event. .NET 10 can remove that box once it has profiled the loop, so there
+    // this test can pass while the box is still in the source.
+    [Fact]
+    public void Fan_out_to_kernel_children_allocates_nothing()
+    {
+        var asArray = new SafeCompositeLogger(new ILogger[] { new CountingKernelSink(), new CountingKernelSink() });
+        var asList = new SafeCompositeLogger(new List<ILogger> { new CountingKernelSink(), new CountingKernelSink() });
+        var props = new[] { new LogProperty("user", "alice") };
+
+        var arrayBytes = AllocationProbe.BytesPerIteration(() => asArray.Log(BuildBuffer(props)));
+        var listBytes = AllocationProbe.BytesPerIteration(() => asList.Log(BuildBuffer(props)));
+
+        (arrayBytes, listBytes).Should().Be((0L, 0L), "(array children, list children), in bytes per event");
     }
 
     [Fact]
@@ -193,6 +212,13 @@ public sealed class SafeCompositeLoggerKernelPathTests
     // ── Test fakes ──────────────────────────────────────────────────────
 
     private sealed record Snapshot(LogProperty[] Properties);
+
+    private sealed class CountingKernelSink : ILogger, IKernelSink
+    {
+        public int Calls { get; private set; }
+        public void Log(LogEvent logEvent) => throw new InvalidOperationException("Expected the buffer.");
+        public void Log(in LogEventBuffer buffer) => Calls++;
+    }
 
     private sealed class CollectingKernelSink : ILogger, IKernelSink
     {

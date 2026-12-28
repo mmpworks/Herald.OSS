@@ -154,8 +154,10 @@ public sealed class SafeCompositeLogger : ILogger, IKernelSink, IDescribable, IC
         AuditLogFailureException? auditFailure = null;
         var delivered = true;
 
-        foreach (var child in children)
+        // Indexed: foreach over IReadOnlyList allocates its enumerator (40 B).
+        for (var i = 0; i < children.Count; i++)
         {
+            var child = children[i];
             try
             {
                 if (child is IKernelSink kernelChild)

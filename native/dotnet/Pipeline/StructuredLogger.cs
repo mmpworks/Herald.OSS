@@ -389,6 +389,15 @@ public sealed partial class StructuredLogger : ILogger, IComponentMetadata, IInt
     /// </para>
     ///
     /// <para>
+    /// <b>Property values.</b> With injection allowed, a lazy factory runs here
+    /// and a <see cref="LogPropertyVisibility.PiiSensitive"/> value becomes a
+    /// string here, on the calling thread. This happens before the filters, so it
+    /// happens for an event that a filter drops as well. Your event is not
+    /// changed: the pipeline gets a copy when a property needs this work, and the
+    /// same instance when none does. The message text is used as you built it.
+    /// </para>
+    ///
+    /// <para>
     /// The typed methods (<see cref="Information(LogCategory, string, IReadOnlyDictionary{string, object?}?, IReadOnlyList{LogProperty}?, string?, string?, int)"/>,
     /// Debug, etc.) build through the factory and never reach this port, so
     /// they are unaffected by the consent gate. Use them for normal logging.
@@ -419,7 +428,7 @@ public sealed partial class StructuredLogger : ILogger, IComponentMetadata, IInt
             return;
         }
 
-        _pipeline.Log(logEvent);
+        _pipeline.Log(WithResolvedProperties(logEvent));
     }
 
     // Explicit ILogger.Log(LogEvent) implementation. The interface member takes
@@ -591,7 +600,8 @@ public sealed partial class StructuredLogger : ILogger, IComponentMetadata, IInt
     /// <summary>
     /// Log with a span of compact-struct properties. The kernel fast path
     /// dispatches the span directly; the chain path inflates to a
-    /// LogProperty[] at the boundary (the chain needs the legacy type).
+    /// LogProperty[] at the boundary (the chain needs the legacy type). A
+    /// logger with a tagged fast-enrichment property inflates as well.
     /// </summary>
     public void LogCompact(
         LogLevel level,
@@ -601,7 +611,13 @@ public sealed partial class StructuredLogger : ILogger, IComponentMetadata, IInt
     {
         if (!IsEnabled(level)) return;
 
-        if (TryAcquireKernel(out var kernel))
+        // A compact slot has no field for a visibility tag. When a static
+        // enrichment property has one, this call takes the LogProperty path
+        // below, which reaches the same kernel with the tag intact. The enricher
+        // is read one time, so a hot reload cannot swap it between the check and
+        // the use.
+        var enricher = System.Threading.Volatile.Read(ref _fastEnricher);
+        if (enricher is not { HasTaggedStatic: true } && TryAcquireKernel(out var kernel))
         {
             // IsEnabled above already applied the global dynamic floor; this
             // refines it with the per-category override map for the direct-
@@ -611,7 +627,7 @@ public sealed partial class StructuredLogger : ILogger, IComponentMetadata, IInt
             LogPropertyCompact[]? redactorRental = null;
             try
             {
-                var transformedSpan = ApplyKernelTransforms(messageTemplate, properties, out redactorRental);
+                var transformedSpan = ApplyKernelTransforms(messageTemplate, properties, enricher, out redactorRental);
                 var buffer = new LogEventBuffer(
                     timeUtc: _dateTimeProvider!.GetUtcNow(),
                     level: level,
@@ -1235,6 +1251,7 @@ public sealed partial class StructuredLogger : ILogger, IComponentMetadata, IInt
     private ReadOnlySpan<LogPropertyCompact> ApplyKernelTransforms(
         string messageTemplate,
         ReadOnlySpan<LogPropertyCompact> input,
+        FastPathEnricher? enricher,
         out LogPropertyCompact[]? redactorRental)
     {
         if (_destructurer is not null) input = _destructurer.Apply(messageTemplate, input);
@@ -1250,7 +1267,6 @@ public sealed partial class StructuredLogger : ILogger, IComponentMetadata, IInt
             span = redactor.ApplyWithRental(input, out redactorRental, out _);
         }
 
-        var enricher = System.Threading.Volatile.Read(ref _fastEnricher);
         if (enricher is null) return span;
         var ownCount = span.Length;
         span = enricher.Apply(span);

@@ -43,9 +43,20 @@ public readonly record struct LogProperty(
         Visibility ?? LogPropertyVisibility.Rendered;
 
     /// <summary>
-    /// True when this property should not appear in rendered message text.
+    /// True when this property should not appear in rendered message text. This
+    /// is so for <see cref="LogPropertyVisibility.Silent"/> and for
+    /// <see cref="LogPropertyVisibility.PiiSensitive"/>. Structured output
+    /// carries both.
     /// </summary>
-    public bool IsSilent => VisibilityOrDefault == LogPropertyVisibility.Silent;
+    public bool IsSilent =>
+        IsPiiSensitive || VisibilityOrDefault == LogPropertyVisibility.Silent;
+
+    /// <summary>
+    /// True when the value must become text on the producer thread. An untagged
+    /// property answers on the null check alone.
+    /// </summary>
+    internal bool IsPiiSensitive =>
+        Visibility is not null && Visibility == LogPropertyVisibility.PiiSensitive;
 
     /// <summary>
     /// Resolves the property value. If Value is a Func&lt;object?&gt;, invokes it.
