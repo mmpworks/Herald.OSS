@@ -19,12 +19,20 @@ automatically. AOT-clean. Trim-safe. The full surface — the Serilog
 compatibility layer and the zero-allocation typed path alike — ships on
 all three TFMs with no feature gap between them.
 
-## Status — v0.14.1
+## Status — v0.14.2
 
 Herald.OSS is the canonical Apache 2.0 upstream that the rest of the
 Herald ecosystem absorbs from.
 
-v0.14.1 is a **security and reliability** release. Upgrade if you use
+v0.14.2 is a **security and reliability** release. Upgrade if you use
+`Destructure<T>` or `WithDestructuringPolicy` to hide data. In 0.14.1 and
+earlier, the console, JSON property values and the normal fast route could
+still print the whole object. Check your stored logs. The release also keeps
+lines that hold a broken value, empties the fast async queue on close, and
+makes the flight recorder add no memory per line. Details in the
+[CHANGELOG](CHANGELOG.md).
+
+v0.14.1 was a **security and reliability** release. Upgrade if you use
 `WithFastRedaction`. In 0.14.0 and earlier, its rules were skipped for
 events that left the kernel path (custom filters, async logging,
 `ForContext` loggers, and some Microsoft.Extensions.Logging calls), so
@@ -405,7 +413,7 @@ dotnet add package Herald.OSS
 Or pin the version in your project file:
 
 ```xml
-<PackageReference Include="Herald.OSS" Version="0.14.1" />
+<PackageReference Include="Herald.OSS" Version="0.14.2" />
 ```
 
 ## Quick example

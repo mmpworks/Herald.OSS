@@ -1,5 +1,6 @@
 #nullable enable
 
+using MMP.Herald.Events;
 using System;
 using System.Buffers;
 using System.Collections.Generic;
@@ -205,7 +206,7 @@ public sealed class FastPathRedactor
         {
             string s => s,
             null => "null",
-            var v => v.ToString() ?? "null",
+            var v => ValueText.Of(prop.Name, v),
         };
         var redacted = RedactionHelper.Apply(value, rule.Mode, rule.MaskChar, rule.VisibleChars, rule.HashKey);
         return new LogProperty(
@@ -306,7 +307,7 @@ public sealed class FastPathRedactor
         {
             string s => s,
             null => "null",
-            var v => v.ToString() ?? "null",
+            var v => ValueText.Of(prop.Name, v),
         };
         var redacted = RedactionHelper.Apply(value, rule.Mode, rule.MaskChar, rule.VisibleChars, rule.HashKey);
         return new LogPropertyCompact(prop.Name, redacted);

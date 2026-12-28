@@ -122,7 +122,7 @@ public sealed class FastPathAsyncSink : ILogger, IKernelSink, IAsyncDisposable
     private long _droppedCount;
     private long _writtenCount;
     private long _drainErrorCount;
-    private volatile bool _disposed;
+    private Task? _disposal;
 
     public FastPathAsyncSink(
         ILogger inner,
@@ -420,11 +420,15 @@ public sealed class FastPathAsyncSink : ILogger, IKernelSink, IAsyncDisposable
     public ValueTask<bool> DrainAsync() =>
         DrainAsync(DefaultDrainTimeout, CancellationToken.None);
 
-    public async ValueTask DisposeAsync()
+    public ValueTask DisposeAsync()
     {
-        if (_disposed) return;
-        _disposed = true;
+        // Every caller waits for the same close. A caller that returned early
+        // would go on to close the sinks while the queue still writes to them.
+        lock (_channel) return new ValueTask(_disposal ??= CloseAsync());
+    }
 
+    private async Task CloseAsync()
+    {
         // Drain first; if it times out, fall through to cancellation so
         // the consumer task does not pin the instance forever.
         if (await DrainAsync(DefaultDrainTimeout, CancellationToken.None).ConfigureAwait(false))

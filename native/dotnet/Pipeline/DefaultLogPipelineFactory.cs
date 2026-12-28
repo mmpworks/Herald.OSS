@@ -25,7 +25,7 @@ public sealed class DefaultLogPipelineFactory : ILogPipelineFactory
     private readonly ILogScopeProvider _scopeProvider;
     private readonly ILogEnricher _enricher;
     private readonly bool _includeCallerInfo;
-    private readonly DestructuringPolicyRegistry? _destructuringPolicies;
+    private readonly FastPathDestructurer? _destructurer;
     // The owning host's runtime-message channel, threaded down to every
     // StructuredLogger this factory builds. Null = the default host's channel
     // (resolved by StructuredLogger). Carried as a field because the factory is
@@ -47,7 +47,7 @@ public sealed class DefaultLogPipelineFactory : ILogPipelineFactory
         _scopeProvider = scopeProvider ?? new AsyncLocalLogScopeProvider();
         _includeCallerInfo = includeCallerInfo;
         _enricher = enricher ?? BuildDefaultEnricher(includeActivityContext);
-        _destructuringPolicies = destructuringPolicies;
+        _destructurer = FastPathDestructurer.For(destructuringPolicies);
         _runtimeMessages = runtimeMessages;
     }
 
@@ -116,7 +116,11 @@ public sealed class DefaultLogPipelineFactory : ILogPipelineFactory
         PipelineAccessor? pipelineAccessor)
     {
         var strategy = policy.Strategy ?? PipelineStrategy.Default();
-        var templateParser = new MessageTemplateParser(_destructuringPolicies);
+        // No rules here: every value already went through them on its way in.
+        var templateParser = new MessageTemplateParser();
+        var enricher = _destructurer is null || _enricher is NullLogEnricher
+            ? _enricher
+            : _destructurer.Guard(_enricher);
         // Deferred rendering used to require async, but the decorator (RenderingLogger)
         // works fine on a sync pipeline — it just runs on the calling thread when async
         // is off. The win then is rejection-late savings and zero render cost for sinks
@@ -124,8 +128,8 @@ public sealed class DefaultLogPipelineFactory : ILogPipelineFactory
         var useDeferredRendering = policy.AsyncPolicy?.DeferRendering ?? false;
 
         ILogEventFactory eventFactory = useDeferredRendering
-            ? new DeferredLogEventFactory(dateTimeProvider, _scopeProvider, _enricher)
-            : new LogEventFactory(dateTimeProvider, templateParser, _scopeProvider, _enricher);
+            ? new DeferredLogEventFactory(dateTimeProvider, _scopeProvider, enricher)
+            : new LogEventFactory(dateTimeProvider, templateParser, _scopeProvider, enricher);
 
         // Sink-chain introspection: if every sink declares a minimum level, the
         // top-level filter can raise its floor to the lowest declared sink min.
@@ -214,6 +218,7 @@ public sealed class DefaultLogPipelineFactory : ILogPipelineFactory
             // See docs/design/announcement-channel-per-host-routing.md.
             runtimeMessages: _runtimeMessages);
 
+        built.Logger.UseDestructuringRules(_destructurer);
         built.Logger.AdoptRecorderGate(assembly.RecorderGate, assembly.EffectiveMinimum);
 
         return built with { KernelDiagnostic = kernelDiagnostic };

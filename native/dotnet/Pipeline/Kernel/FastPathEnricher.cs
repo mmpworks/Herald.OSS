@@ -48,7 +48,7 @@ public sealed class FastPathEnricher
         {
             var p = staticProperties[i];
             _statics[i] = p;
-            _staticsCompact[i] = new LogPropertyCompact(p.Name, p.ResolvedValue);
+            _staticsCompact[i] = LogPropertyCompact.From(p.Name, p.ResolvedValue, p.CaptureMode);
         }
     }
 

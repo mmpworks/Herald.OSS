@@ -1,5 +1,6 @@
 #nullable enable
 
+using MMP.Herald.Events;
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
@@ -68,7 +69,18 @@ public sealed class ConsoleOutputTransformer : ILogOutputTransformer
         ICollection<RenderedLogFragment> fragments,
         LogRenderContext context)
     {
-        var parsedTemplate = GetOrParseTemplate(context.Event.MessageTemplate);
+        MessageTemplate parsedTemplate;
+        try
+        {
+            parsedTemplate = GetOrParseTemplate(context.Event.MessageTemplate);
+        }
+        catch (Exception ex)
+        {
+            fragments.Add(StyledFragment(
+                FallbackText.TemplateError(ex, context.Event.MessageTemplate),
+                _theme.Resolve(OutputElementKind.MessageText.Instance)));
+            return;
+        }
         var propertyLookup = RentAndBuildPropertyLookup(context.Event.Properties);
 
         foreach (var token in parsedTemplate.Tokens)
@@ -123,15 +135,23 @@ public sealed class ConsoleOutputTransformer : ILogOutputTransformer
 
         if (propertyToken.CaptureMode == LogPropertyCaptureMode.Stringify)
         {
-            return value.ToString() ?? "null";
+            return ValueText.Of(propertyToken.Name, value);
         }
 
         if (!string.IsNullOrWhiteSpace(propertyToken.Format) && value is IFormattable formattable)
         {
-            return formattable.ToString(propertyToken.Format, CultureInfo.InvariantCulture) ?? "null";
+            try
+            {
+                return formattable.ToString(propertyToken.Format, CultureInfo.InvariantCulture) ?? "null";
+            }
+            catch (Exception)
+            {
+                // A format this value does not know. Print the value without it.
+                return ValueText.Of(propertyToken.Name, value);
+            }
         }
 
-        return value.ToString() ?? "null";
+        return ValueText.Of(propertyToken.Name, value);
     }
 
     private static Dictionary<string, LogProperty> RentAndBuildPropertyLookup(
@@ -168,7 +188,7 @@ public sealed class ConsoleOutputTransformer : ILogOutputTransformer
             fragments.Add(StyledFragment(" ", null));
             fragments.Add(StyledFragment(pair.Key, nameStyle));
             fragments.Add(StyledFragment("=", punctuationStyle));
-            fragments.Add(StyledFragment(pair.Value?.ToString() ?? "null", valueStyle));
+            fragments.Add(StyledFragment(ValueText.Of(pair.Key, pair.Value), valueStyle));
         }
 
         CollectionPool.ReturnContextPairs(sortedPairs);

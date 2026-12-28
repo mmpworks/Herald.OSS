@@ -482,7 +482,7 @@ public sealed partial class StructuredLogger : ILogger, IComponentMetadata, IInt
             LogProperty[]? redactorRental = null;
             try
             {
-                var transformedSpan = ApplyKernelTransforms(properties, out redactorRental);
+                var transformedSpan = ApplyKernelTransforms(messageTemplate, properties, out redactorRental);
                 var buffer = new LogEventBuffer(
                     timeUtc: _dateTimeProvider!.GetUtcNow(),
                     level: level,
@@ -608,7 +608,7 @@ public sealed partial class StructuredLogger : ILogger, IComponentMetadata, IInt
             LogPropertyCompact[]? redactorRental = null;
             try
             {
-                var transformedSpan = ApplyKernelTransforms(properties, out redactorRental);
+                var transformedSpan = ApplyKernelTransforms(messageTemplate, properties, out redactorRental);
                 var buffer = new LogEventBuffer(
                     timeUtc: _dateTimeProvider!.GetUtcNow(),
                     level: level,
@@ -1095,7 +1095,7 @@ public sealed partial class StructuredLogger : ILogger, IComponentMetadata, IInt
             level,
             category,
             messageTemplate,
-            ApplyChainTransforms(properties),
+            ApplyChainTransforms(messageTemplate, properties),
             _defaultContext,
             context,
             eventId);
@@ -1165,7 +1165,7 @@ public sealed partial class StructuredLogger : ILogger, IComponentMetadata, IInt
         LogProperty[]? redactorRental = null;
         try
         {
-            var transformedSpan = ApplyKernelTransforms(propSpan, out redactorRental);
+            var transformedSpan = ApplyKernelTransforms(messageTemplate, propSpan, out redactorRental);
 
             var buffer = new LogEventBuffer(
                 timeUtc: _dateTimeProvider!.GetUtcNow(),
@@ -1201,9 +1201,11 @@ public sealed partial class StructuredLogger : ILogger, IComponentMetadata, IInt
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private ReadOnlySpan<LogProperty> ApplyKernelTransforms(
+        string messageTemplate,
         ReadOnlySpan<LogProperty> input,
         out LogProperty[]? redactorRental)
     {
+        if (_destructurer is not null) input = _destructurer.Apply(messageTemplate, input);
         var redactor = System.Threading.Volatile.Read(ref _fastRedactor);
         ReadOnlySpan<LogProperty> span;
         if (redactor is null)
@@ -1217,7 +1219,10 @@ public sealed partial class StructuredLogger : ILogger, IComponentMetadata, IInt
         }
 
         var enricher = System.Threading.Volatile.Read(ref _fastEnricher);
-        return enricher is null ? span : enricher.Apply(span);
+        if (enricher is null) return span;
+        var ownCount = span.Length;
+        span = enricher.Apply(span);
+        return _destructurer is null ? span : _destructurer.Apply(messageTemplate, span, ownCount);
     }
 
     /// <summary>
@@ -1225,9 +1230,11 @@ public sealed partial class StructuredLogger : ILogger, IComponentMetadata, IInt
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private ReadOnlySpan<LogPropertyCompact> ApplyKernelTransforms(
+        string messageTemplate,
         ReadOnlySpan<LogPropertyCompact> input,
         out LogPropertyCompact[]? redactorRental)
     {
+        if (_destructurer is not null) input = _destructurer.Apply(messageTemplate, input);
         var redactor = System.Threading.Volatile.Read(ref _fastRedactor);
         ReadOnlySpan<LogPropertyCompact> span;
         if (redactor is null)
@@ -1241,7 +1248,10 @@ public sealed partial class StructuredLogger : ILogger, IComponentMetadata, IInt
         }
 
         var enricher = System.Threading.Volatile.Read(ref _fastEnricher);
-        return enricher is null ? span : enricher.Apply(span);
+        if (enricher is null) return span;
+        var ownCount = span.Length;
+        span = enricher.Apply(span);
+        return _destructurer is null ? span : _destructurer.Apply(messageTemplate, span, ownCount);
     }
 
     /// <summary>
@@ -1321,6 +1331,12 @@ public sealed partial class StructuredLogger : ILogger, IComponentMetadata, IInt
     // ForContext child, otherwise null (this logger owns its own).
     private StructuredLogger? _companionOwner;
 
+    // Set once by the pipeline factory, before anyone can log. Null when no
+    // destructuring rule is configured.
+    private FastPathDestructurer? _destructurer;
+
+    internal void UseDestructuringRules(FastPathDestructurer? destructurer) => _destructurer = destructurer;
+
     private LogLevel? _entryLevel;
 
     /// <summary>
@@ -1352,12 +1368,13 @@ public sealed partial class StructuredLogger : ILogger, IComponentMetadata, IInt
     // The kernel applies fast redaction and enrichment to its property span.
     // Events that take the decorator chain need the same treatment, or a rule
     // set installed with WithFastRedaction silently does nothing for them.
-    private IReadOnlyList<LogProperty>? ApplyChainTransforms(IReadOnlyList<LogProperty>? properties)
+    private IReadOnlyList<LogProperty>? ApplyChainTransforms(
+        string messageTemplate, IReadOnlyList<LogProperty>? properties)
     {
         var owner = _companionOwner ?? this;
         var redactor = System.Threading.Volatile.Read(ref owner._fastRedactor);
         var enricher = System.Threading.Volatile.Read(ref owner._fastEnricher);
-        if (redactor is null && enricher is null) return properties;
+        if (redactor is null && enricher is null && _destructurer is null) return properties;
 
         ReadOnlySpan<LogProperty> span = properties switch
         {
@@ -1365,8 +1382,14 @@ public sealed partial class StructuredLogger : ILogger, IComponentMetadata, IInt
             LogProperty[] array => array,
             _ => CopyPropertiesToSpan(properties),
         };
+        if (_destructurer is not null) span = _destructurer.Apply(messageTemplate, span);
         if (redactor is not null) span = redactor.Apply(span);
-        if (enricher is not null) span = enricher.Apply(span);
+        if (enricher is not null)
+        {
+            var ownCount = span.Length;
+            span = enricher.Apply(span);
+            if (_destructurer is not null) span = _destructurer.Apply(messageTemplate, span, ownCount);
+        }
         return span.ToArray();
     }
 
@@ -1621,6 +1644,7 @@ public sealed partial class StructuredLogger : ILogger, IComponentMetadata, IInt
             _runtimeMessages)
         {
             _companionOwner = _companionOwner ?? this,
+            _destructurer = _destructurer,
             _fastRedactor = FastPathRedactorOrNull,
             _fastEnricher = FastPathEnricherOrNull,
         };

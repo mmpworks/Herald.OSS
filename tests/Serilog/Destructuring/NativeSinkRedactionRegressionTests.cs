@@ -29,6 +29,7 @@ namespace MMP.Herald.OSS.Tests.Serilog.Destructuring;
 /// absent from BOTH the rendered output AND the event Properties.
 /// </para>
 /// </summary>
+[Collection(MMP.Herald.OSS.Tests.Serilog.TestSupport.StaticSerilogLogCollection.Name)]
 public sealed class NativeSinkRedactionRegressionTests
 {
     private const string Sentinel = "sk_live_LEAK_SENTINEL_42";

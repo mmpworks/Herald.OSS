@@ -29,5 +29,8 @@ internal static class FallbackText
         $"[Property '{propertyName}' ToString threw {ex.GetType().Name}]";
 
     /// <summary>The exception type for a diagnostic line (SelfLog, Trace, the failure-sink record).</summary>
+    public static string DestructuringRuleThrew(string propertyName, Exception ex) =>
+        $"[Property '{propertyName}' destructuring rule threw {ex.GetType().Name}]";
+
     public static string ExceptionType(Exception ex) => ex.GetType().Name;
 }

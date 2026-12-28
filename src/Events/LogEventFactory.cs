@@ -272,7 +272,7 @@ public sealed class LogEventFactory : ILogEventFactory
     }
 
     // Rare path: copies the list and replaces each value whose ToString throws with fallback text.
-    private static IReadOnlyList<LogProperty> WithThrowingValuesReplaced(IReadOnlyList<LogProperty> properties)
+    internal static IReadOnlyList<LogProperty> WithThrowingValuesReplaced(IReadOnlyList<LogProperty> properties)
     {
         var copy = new LogProperty[properties.Count];
         for (var i = 0; i < properties.Count; i++)

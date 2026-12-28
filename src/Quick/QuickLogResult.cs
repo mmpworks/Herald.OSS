@@ -292,6 +292,20 @@ public sealed class QuickLogResult : System.IAsyncDisposable
     /// </summary>
     public async System.Threading.Tasks.ValueTask DisposeAsync()
     {
+        // The fast async queue sits in front of the sinks. Wait for it first, or
+        // the last lines are lost when the sinks close.
+        if (Logger.FastPathAsyncSinkOrNull is { } fastAsyncSink)
+        {
+            try
+            {
+                await fastAsyncSink.DisposeAsync().ConfigureAwait(false);
+            }
+            catch (System.Exception ex)
+            {
+                ReportDisposalFailure(ex, nameof(MMP.Herald.Pipeline.Kernel.FastPathAsyncSink));
+            }
+        }
+
         if (_bootstrapResult.AsyncResource is not null)
         {
             try

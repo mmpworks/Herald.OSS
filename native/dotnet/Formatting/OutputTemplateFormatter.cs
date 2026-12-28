@@ -106,7 +106,7 @@ public sealed class OutputTemplateFormatter : ILogFormatter
             if (!first) builder.Append(", ");
             builder.Append(property.Name);
             builder.Append('=');
-            builder.Append(property.ResolvedValue?.ToString() ?? "null");
+            builder.Append(ValueText.Of(property.Name, property.ResolvedValue));
             first = false;
         }
     }
@@ -124,7 +124,7 @@ public sealed class OutputTemplateFormatter : ILogFormatter
             if (!first) builder.Append(", ");
             builder.Append(pair.Key);
             builder.Append('=');
-            builder.Append(pair.Value?.ToString() ?? "null");
+            builder.Append(ValueText.Of(pair.Key, pair.Value));
             first = false;
         }
     }

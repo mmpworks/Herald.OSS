@@ -47,7 +47,7 @@ public sealed class PlainTextFormatter : ILogFormatter
             builder.Append(' ');
             builder.Append(pair.Key);
             builder.Append('=');
-            builder.Append(pair.Value?.ToString() ?? "null");
+            builder.Append(ValueText.Of(pair.Key, pair.Value));
         }
 
         return StringBuilderPool.ReturnAndGetString(builder);

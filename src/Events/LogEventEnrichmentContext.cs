@@ -68,6 +68,12 @@ public sealed class LogEventEnrichmentContext
     /// </summary>
     public bool WasContextModified { get; private set; }
 
+    // Destructuring rules of the pipeline. Null when it has none.
+    internal Pipeline.Kernel.FastPathDestructurer? DestructuringRules { get; set; }
+
+    private LogProperty WithRules(LogProperty property) =>
+        DestructuringRules is null ? property : DestructuringRules.Project(MessageTemplate, property);
+
     public void SetContextValue(string name, object? value)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
@@ -82,7 +88,7 @@ public sealed class LogEventEnrichmentContext
         string? format = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
-        _properties.Add(new LogProperty(name, value, captureMode, format));
+        _properties.Add(WithRules(new LogProperty(name, value, captureMode, format)));
     }
 
     public void UpsertProperty(
@@ -98,15 +104,15 @@ public sealed class LogEventEnrichmentContext
             if (string.Equals(_properties[index].Name, name, StringComparison.Ordinal))
             {
                 var existing = _properties[index];
-                _properties[index] = new LogProperty(
+                _properties[index] = WithRules(new LogProperty(
                     name,
                     value,
                     captureMode ?? existing.CaptureMode,
-                    format ?? existing.Format);
+                    format ?? existing.Format));
                 return;
             }
         }
 
-        _properties.Add(new LogProperty(name, value, captureMode, format));
+        _properties.Add(WithRules(new LogProperty(name, value, captureMode, format)));
     }
 }

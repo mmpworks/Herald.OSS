@@ -6,7 +6,23 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-## [Unreleased]
+## [0.14.2] — 2026-12-28
+
+### Security
+
+- **`Destructure<T>` and `WithDestructuringPolicy` now hide the same parts on
+  every output.** In 0.14.1 and earlier, a rule such as
+  `Destructure<Customer>(c => new { c.Name })` with `{@Customer}` could still
+  print the whole object. The normal fast route ignored the rule. The console
+  ignored it on every route. The property values in JSON output, and in sinks that
+  read properties, also held the original object. Herald now applies the rule
+  where the value enters the logger, so nothing behind that point sees the
+  object. A rule that throws prints a notice in place of the object. **Action if
+  you use these rules to hide data:** upgrade, then check stored logs for values
+  the rules should have hidden. A rule still covers only values logged with
+  `{@Name}` or `LogPropertyCaptureMode.Destructure`. It does not cover
+  `{Name}`, values in a `ForContext` or scope dictionary, or events injected
+  through `Log(LogEvent)`.
 
 ### Changed
 
@@ -14,10 +30,10 @@ this project adheres to [Semantic Versioning](https://semver.org/).
   when the logger is built: 200 by default, changed with
   `WithFlightRecorder(bufferSize: …)`. On .NET 10 in this test environment:
 
-  | Line | 0.14.1 | Now |
+  | Line | 0.14.1 | 0.14.2 |
   |---|---:|---:|
-  | Held, 1 value | 580 ns, 640 B | 108 ns, 0 B |
-  | Written, 2 values, recorder on | 662 ns, 744 B | 80 ns, 0 B |
+  | Held, 1 value | 580 ns, 640 B | 105 to 140 ns, 0 B |
+  | Written, 2 values, recorder on | 662 ns, 744 B | 75 to 100 ns, 0 B |
 
   A logger with 200 slots reserves approximately 120 KB at the start.
 - Lines that carry an object, a scope or a tenant still build a full event. That
@@ -27,6 +43,13 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **A value whose `ToString` throws no longer loses its line.** On the normal
+  route the whole line disappeared from the console and from files. The line now
+  shows a notice in place of that value. A broken template or number format keeps
+  its line too.
+- **Closing a logger that uses `WithFastAsyncSink()` now waits for the queue.**
+  Lines still in the queue were lost when the sinks closed. The wait stops after
+  5 seconds.
 - `WithFastAsyncSink()` together with `WithFlightRecorder()` wrote debug lines at
   once. The recorder now holds them.
 
