@@ -15,13 +15,12 @@ using Xunit;
 namespace MMP.Herald.OSS.Tests.Pipeline.Kernel;
 
 /// <summary>
-/// Regression coverage for FastPathAsyncSink after the Lever A promotion
-/// (inline AsyncEnvelope on Channel&lt;AsyncEnvelope&gt; replaces the prior
-/// heap-LogEvent on Channel&lt;LogEvent&gt; shape).
+/// Regression coverage for FastPathAsyncSink's Lever A handoff: a reused
+/// AsyncEnvelope on Channel&lt;AsyncEnvelope&gt;.
 ///
 /// Verifies:
 /// 1. Round-trip integrity — what the producer hands to FastPathAsyncSink
-///    is what the inner sink receives, post-envelope-pack-and-unpack.
+///    is what the inner sink receives, after the envelope copy.
 /// 2. Lazy-resolution contract — LogProperty.Lazy factories resolve on the
 ///    producer thread, not the drain thread. (L1 of the async-sink
 ///    cross-tenant PII fix; see #90.)
@@ -67,7 +66,7 @@ public sealed class FastPathAsyncSinkLeverATests
         received.Properties[1].Name.Should().Be("session");
         received.Properties[1].Value.Should().Be(42);
         received.Properties[2].Name.Should().Be("trace");
-        // Silent visibility must round-trip through the envelope's PackAxes.
+        // Silent visibility must round-trip through the envelope.
         received.Properties[2].IsSilent.Should().BeTrue(
             "Visibility=Silent must survive the envelope round-trip");
 
@@ -173,7 +172,7 @@ public sealed class FastPathAsyncSinkLeverATests
             Context: LogEvent.EmptyContext);
 
         // Must not throw out of Log; the factory throw is caught inside
-        // EnvelopeSlot.FromLogProperty.
+        // the envelope's Fill.
         var act = () => sink.Log(evt);
         act.Should().NotThrow();
 
@@ -189,7 +188,7 @@ public sealed class FastPathAsyncSinkLeverATests
     }
 
     [Fact]
-    public async Task Empty_properties_round_trip_without_allocation_drama()
+    public async Task Event_with_no_properties_arrives_with_no_properties()
     {
         var inner = new CollectingLegacyLogger();
         var sink = new FastPathAsyncSink(inner, boundedCapacity: 32);
@@ -215,7 +214,7 @@ public sealed class FastPathAsyncSinkLeverATests
     [Fact]
     public async Task Overflow_arity_above_8_round_trips_through_overflow_array()
     {
-        // Arity > 8 triggers the overflow heap-array path in AsyncEnvelope.
+        // Arity > 8 makes the envelope grow its slot array once.
         // All 12 properties must survive the round trip.
         var inner = new CollectingLegacyLogger();
         var sink = new FastPathAsyncSink(inner, boundedCapacity: 32);

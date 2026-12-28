@@ -21,6 +21,26 @@ this project adheres to [Semantic Versioning](https://semver.org/).
   goes to the failure sink when events were lost, and to `HeraldRuntimeMessages`
   as an `Info` notice when none were. Pinned by `FastAsyncSinkDisposalReportTests`.
 
+- **On the async route, the inner kernel sink now receives typed-call properties
+  in `LogEventBuffer.CompactProperties`, as on the sync route.** Before, it
+  received them in `Properties`.
+  - Who is affected: an `IKernelSink` that reads only `buffer.Properties`.
+  - Symptom: zero properties and no error.
+  - What to do: read the span that is not empty, or call `buffer.ToLogEvent()`.
+    A sink that derives from `HeraldSinkBase` and keeps the default
+    implementation needs no change.
+- **JSON output on the async route now matches the sync route.** This applies
+  to each property of a typed call, strings included.
+  - `JsonFormatter` (the JSON file sink) writes `"count":{"value":"5"}`. Before,
+    it wrote `"count":{"value":"5","capture_mode":"Default"}`. The
+    `capture_mode` field is no longer written, also for `Destructure` and
+    `Stringify`.
+  - `Utf8JsonFormatter`, when a sink gives it the buffer, writes a number as a
+    number (`"value":42`). Before, it wrote a quoted string with a
+    `capture_mode` field.
+  - Who is affected: a log query that reads `capture_mode` from JSON written
+    behind `WithFastAsyncSink`. The query matches nothing and gives no error.
+
 ### Fixed
 
 - **Disposing a pipeline built with `WithFastAsyncSink` no longer loses its
@@ -34,6 +54,24 @@ this project adheres to [Semantic Versioning](https://semver.org/).
   events were lost before. A reload that arrives after dispose started applies
   without an async queue. Pinned by `FastAsyncSinkDisposalTests` and
   `FastAsyncSinkReloadDisposalTests`.
+
+- **The async sink no longer boxes numbers at the handoff.** `FastPathAsyncSink`
+  (`WithFastAsyncSink`) boxed each number on the calling thread: 24 bytes for
+  `int`, `long`, `double`, `bool`, `DateTime` and `TimeSpan`, and 32 bytes for
+  `Guid`, `decimal` and `DateTimeOffset`. It did this also for an event that the
+  full queue dropped. A warm sink with a kernel inner sink now allocates 0 bytes
+  on both threads for an event of up to 16 properties.
+- **The async sink no longer allocates when its drain wakes up.** Each time
+  `FastPathAsyncSink` ran out of events and waited for the next one, it
+  allocated 104 bytes on .NET 8 and .NET 9 and 96 bytes on .NET 10. An
+  application that logs a few lines at a time paid this on almost every line.
+- **`SafeCompositeLogger` no longer allocates an enumerator on its kernel
+  path.** The enumerator cost 40 bytes for each event.
+- **The queue now carries a reference to a reused envelope.** Each sink keeps as
+  many spare envelopes as its deepest queue has needed, at most the queue
+  capacity. One envelope is about 0.5 KB for up to 8 properties and about
+  1.5 KB at 16 properties with both property shapes in use.
+
 
 ## [0.14.1] — 2026-12-28
 
