@@ -153,6 +153,49 @@ public sealed class NameResolverCacheTests
     }
 
     [Fact]
+    public void A_reader_that_sees_a_new_wider_entry_finds_it_without_a_value_count()
+    {
+        // Claim: when the lookup with a value count shows a new entry, the
+        // lookup without one finds that entry too, and not the shorter array
+        // of an earlier call. A writer adds a 7-value entry while a reader on
+        // another thread polls for it.
+        // Limit: a miss needs the reader to run between two statements of the
+        // insert, so one round proves nothing. The test runs 20,000 rounds. It
+        // shows that the window is closed for this timing; it cannot show that
+        // no other window exists.
+        var policy = PascalCasePolicy.Instance;
+        var wide = new[] { "a", "b", "c", "d", "e", "f", "g" };
+        var misses = 0;
+        var shorter = 0;
+
+        for (var round = 0; round < 20_000; round++)
+        {
+            NameResolverCache.Reset();
+            var template = string.Intern("reader race {A} " + round);
+            NameResolverCache.Resolve(policy, template, new[] { "a" });
+
+            using var start = new ManualResetEventSlim();
+            var reader = Task.Run(() =>
+            {
+                start.Wait();
+                while (!NameResolverCache.TryGetCached(policy, template, wide.Length, out _))
+                {
+                }
+
+                if (!NameResolverCache.TryGetCached(policy, template, out var names)) misses++;
+                else if (names!.Length != wide.Length) shorter++;
+            });
+
+            start.Set();
+            Thread.SpinWait(20);
+            NameResolverCache.Resolve(policy, template, wide);
+            reader.Wait();
+        }
+
+        (misses, shorter).Should().Be((0, 0));
+    }
+
+    [Fact]
     public void Concurrent_first_resolve_on_same_template_returns_consistent_array()
     {
         // Two threads racing on the cold miss for the same key — GetOrAdd
