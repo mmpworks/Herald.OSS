@@ -256,6 +256,48 @@ public sealed class ChainHandoffResolutionTests
         injected.Properties.Single().Should().Be(property, "the caller's event is never written");
     }
 
+    // A bridge skips the consent check of the target, but not the resolver.
+    public static TheoryData<string, string> BridgeCases
+    {
+        get
+        {
+            var data = new TheoryData<string, string>();
+            foreach (var handoff in Handoffs.Keys)
+                foreach (var value in InjectedValues.Keys)
+                    data.Add(handoff, value);
+            return data;
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(BridgeCases))]
+    public async Task An_event_given_to_a_bridge_is_resolved_on_the_caller_thread(string handoff, string value)
+    {
+        var card = new Probe();
+        var property = InjectedValues[value](card);
+        var built = Injected(property);
+
+        var received = await LogThrough(handoff, withContext: false, property,
+            inject: hub => new PipelineBridge(hub).Log(built));
+
+        received.Should().Be(property with { Value = CallerText });
+        card.FactoryCalls.Should().Equal(value == "tagged object" ? [] : [OnCaller]);
+        card.TextCalls.Should().Equal(value == "untagged lazy" ? [] : [OnCaller]);
+        built.Properties.Single().Should().Be(property, "the caller's event is never written");
+    }
+
+    [Fact]
+    public void A_bridged_event_that_needs_no_work_passes_as_the_same_instance()
+    {
+        var sink = new RecordingLegacySink();
+        var hub = QuickLogBuilder.Create().WithBridge(sink).WithMinimumLevel("trace").BuildAndCommit();
+        var built = Injected(new LogProperty("card", "4111", Visibility: LogPropertyVisibility.PiiSensitive));
+
+        new PipelineBridge(hub.Logger).Log(built);
+
+        sink.Events.Single().Should().BeSameAs(built);
+    }
+
     [Fact]
     public void An_injected_event_that_needs_no_work_passes_as_the_same_instance()
     {
