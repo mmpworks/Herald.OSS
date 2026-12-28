@@ -92,8 +92,11 @@ internal static class LogPropertyEagerResolver
         return false;
     }
 
+    // Null and a string cannot run code on another thread, so they need no work,
+    // tagged or not. A factory that returns a string is still a factory here.
     private static bool NeedsResolving(in LogProperty property) =>
-        property.Value is Func<object?> || property.IsPiiSensitive;
+        property.Value is not (null or string)
+        && (property.Value is Func<object?> || property.IsPiiSensitive);
 
     // The contract: no Func crosses the queue, and a PiiSensitive value crosses
     // as a string or as null, whether it was lazy or not.
