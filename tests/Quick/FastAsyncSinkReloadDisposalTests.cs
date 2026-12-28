@@ -63,8 +63,7 @@ public sealed class FastAsyncSinkReloadDisposalTests
 
         var dispose = result.DisposeAsync().AsTask();
         released.OpenGate();
-        var returnedEarly = await Task.WhenAny(dispose, Task.Delay(PendingWindow)) == dispose;
-        held.OpenGate();
+        var returnedEarly = await LookThenOpenGate(held, () => dispose.IsCompleted);
         await dispose.CompletesWithin(SchedulingBudget, "both gates are open");
 
         returnedEarly.Should().BeFalse("the other retired queue was still held");
@@ -186,8 +185,7 @@ public sealed class FastAsyncSinkReloadDisposalTests
     private static async Task AssertDisposeWaitsForTheSink(QuickLogResult result, GatedSink sink)
     {
         var dispose = result.DisposeAsync().AsTask();
-        var returnedEarly = await Task.WhenAny(dispose, Task.Delay(PendingWindow)) == dispose;
-        sink.OpenGate();
+        var returnedEarly = await LookThenOpenGate(sink, () => dispose.IsCompleted);
         await dispose.CompletesWithin(SchedulingBudget, "the gate is open");
 
         returnedEarly.Should().BeFalse("events were still queued behind the closed gate");

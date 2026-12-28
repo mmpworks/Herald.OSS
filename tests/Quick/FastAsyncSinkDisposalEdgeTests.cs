@@ -67,9 +67,7 @@ public sealed class FastAsyncSinkDisposalEdgeTests
         });
 
         Task[] callers = [DisposeFrom(0), DisposeFrom(1)];
-        await Task.Delay(PendingWindow);
-        var returnedEarly = callers.Any(c => c.IsCompleted);
-        sink.OpenGate();
+        var returnedEarly = await LookThenOpenGate(sink, () => callers.Any(c => c.IsCompleted));
         await Task.WhenAll(callers).CompletesWithin(SchedulingBudget, "the gate is open");
 
         returnedEarly.Should().BeFalse();
@@ -163,8 +161,7 @@ public sealed class FastAsyncSinkDisposalEdgeTests
             SynchronizationContext.SetSynchronizationContext(new ContextThatNeverRuns());
             adapter.Dispose();
         });
-        await Task.Delay(PendingWindow);
-        sink.OpenGate();
+        await LookThenOpenGate(sink, () => dispose.IsCompleted);
         await dispose.CompletesWithin(SchedulingBudget, "no continuation may wait for the blocked thread");
 
         sink.DeliveredWhenDisposed.Should().Be(EventCount);

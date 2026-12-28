@@ -72,14 +72,33 @@ internal static class FastAsyncSinkTestRig
     // A dedicated thread, because a busy pool can delay Task.Run past the
     // pending window and make a missing drain look like a wait. The returned
     // task exists only once the thread runs.
-    public static Task RunOnOwnThread(Action action)
+    public static Task RunOnOwnThread(Action action) =>
+        RunOnOwnThread(() => { action(); return true; });
+
+    /// <summary>
+    /// Wait for the pending window, take <paramref name="look"/>, then open the
+    /// gate. All three run on one thread of their own. A continuation after
+    /// Task.Delay needs a pool worker, and a busy pool can give it one only
+    /// after FastPathAsyncSink.DefaultDrainTimeout has ended the dispose.
+    /// </summary>
+    public static Task<T> LookThenOpenGate<T>(GatedSink sink, Func<T> look) => RunOnOwnThread(() =>
     {
-        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            Thread.Sleep(PendingWindow);
+            return look();
+        }
+        finally { sink.OpenGate(); }
+    });
+
+    private static Task<T> RunOnOwnThread<T>(Func<T> action)
+    {
+        var completion = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
         var started = new ManualResetEventSlim(false);
         new Thread(() =>
         {
             started.Set();
-            try { action(); completion.SetResult(); }
+            try { completion.SetResult(action()); }
             catch (Exception exception) { completion.SetException(exception); }
         })
         { IsBackground = true }.Start();
