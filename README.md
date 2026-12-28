@@ -25,11 +25,12 @@ Herald.OSS is the canonical Apache 2.0 upstream that the rest of the
 Herald ecosystem absorbs from.
 
 v0.14.2 is a **security and reliability** release. Upgrade if you use
-`Destructure<T>` or `WithDestructuringPolicy` to hide data. In 0.14.1 and
-earlier, the console, JSON property values and the normal fast route could
-still print the whole object. Check your stored logs. The release also keeps
-lines that hold a broken value, empties the fast async queue on close, and
-makes the flight recorder add no memory per line. Details in the
+`Destructure<T>`, `WithDestructuringPolicy` or
+`LogPropertyVisibility.PiiSensitive` to hide data. In 0.14.1 and earlier, a
+rule did not cover every output, and a tagged value still showed in message
+text. Check your stored logs. The release also keeps lines that hold a broken
+value, empties the async queues on close, and makes the flight recorder add no
+memory per line. Details in the
 [CHANGELOG](CHANGELOG.md).
 
 v0.14.1 was a **security and reliability** release. Upgrade if you use

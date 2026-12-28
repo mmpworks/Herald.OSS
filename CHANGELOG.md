@@ -28,8 +28,8 @@ this project adheres to [Semantic Versioning](https://semver.org/).
   printed it, although the documentation says they do not. On async routes, its
   `ToString` could also run on another thread, outside the caller's tenant. The
   entries under "Fixed" list each route. **Action if you use this tag:** upgrade,
-  then check stored text logs. JSON and OTLP output still carry the value, as
-  documented.
+  then check stored text logs. Rebuild a .NET 8 application against 0.14.2. JSON
+  and OTLP output still carry the value, as documented.
 
 ### Changed
 
@@ -102,6 +102,13 @@ this project adheres to [Semantic Versioning](https://semver.org/).
   route the whole line disappeared from the console and from files. The line now
   shows a notice in place of that value. A broken template or number format keeps
   its line too.
+- **A `LogProperty` passed on its own works on .NET 8.** A call such as
+  `Information(category, "{Card}", new LogProperty("Card", number))` treated the
+  whole property as the value. The line printed `{card}` or the text form of the
+  property, which shows the value also when it is tagged. The same calls on
+  .NET 9 and later were correct. This applies to `Log`, `Verbose`, `Debug`,
+  `Information`, `Warning` and `Error`. Rebuild your .NET 8 application to use the
+  corrected methods: the compiler picks the method, so a new DLL is not enough.
 - **A `PiiSensitive` value no longer appears in message text.** The message
   renderer, the console output and the live log view leave it out, as they do
   for `Silent`. Structured output (JSON, OTLP) still carries the value.

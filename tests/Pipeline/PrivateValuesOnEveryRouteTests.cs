@@ -7,6 +7,7 @@ using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using MMP.Herald.Events;
+using MMP.Herald.Levels;
 using MMP.Herald.OSS.Tests.TestSupport;
 using MMP.Herald.Pipeline;
 using MMP.Herald.Pipeline.Kernel;
@@ -87,7 +88,14 @@ public sealed class PrivateValuesOnEveryRouteTests
     private sealed class PropertySink : ILogger, IKernelSink
     {
         public List<object?> Values { get; } = new();
-        public void Log(LogEvent logEvent) => Values.AddRange(logEvent.Properties.Select(p => p.Value));
+        public List<string> Messages { get; } = new();
+
+        public void Log(LogEvent logEvent)
+        {
+            Values.AddRange(logEvent.Properties.Select(p => p.Value));
+            Messages.Add(logEvent.Message);
+        }
+
         public void Log(in LogEventBuffer buffer) => Log(buffer.ToLogEvent());
     }
 
@@ -115,5 +123,36 @@ public sealed class PrivateValuesOnEveryRouteTests
         await result.DisposeAsync();
 
         Assert.Equal("1234.56", Assert.Single(sink.Values));
+    }
+
+    // On .NET 8 these calls went to the typed overloads. The whole property
+    // became the value, so its tag was lost and {card} printed as it stands.
+    [Theory]
+    [InlineData("Verbose")]
+    [InlineData("Debug")]
+    [InlineData("Information")]
+    [InlineData("Warning")]
+    [InlineData("Error")]
+    [InlineData("Log")]
+    public async Task A_property_passed_on_its_own_stays_a_property(string method)
+    {
+        var sink = new PropertySink();
+        var result = QuickLogBuilder.Create().WithMinimumLevel("verbose").WithKernelTestSink(sink).BuildAndCommit();
+        var log = result.Logger;
+        var card = new LogProperty("Card", Secret, Visibility: LogPropertyVisibility.PiiSensitive);
+        var count = new LogProperty("Count", 2);
+        switch (method)
+        {
+            case "Verbose": log.Verbose(LogCategory.App, "{Card}", card); log.Verbose(LogCategory.App, "{Card} {Count}", card, count); break;
+            case "Debug": log.Debug(LogCategory.App, "{Card}", card); log.Debug(LogCategory.App, "{Card} {Count}", card, count); break;
+            case "Information": log.Information(LogCategory.App, "{Card}", card); log.Information(LogCategory.App, "{Card} {Count}", card, count); break;
+            case "Warning": log.Warning(LogCategory.App, "{Card}", card); log.Warning(LogCategory.App, "{Card} {Count}", card, count); break;
+            case "Error": log.Error(LogCategory.App, "{Card}", card); log.Error(LogCategory.App, "{Card} {Count}", card, count); break;
+            default: log.Log(KnownLogLevels.Warning, LogCategory.App, "{Card}", card); log.Log(KnownLogLevels.Warning, LogCategory.App, "{Card} {Count}", card, count); break;
+        }
+        await result.DisposeAsync();
+
+        Assert.Equal(new object?[] { Secret, Secret, 2 }, sink.Values);
+        Assert.All(sink.Messages, message => Assert.DoesNotContain(Secret, message));
     }
 }

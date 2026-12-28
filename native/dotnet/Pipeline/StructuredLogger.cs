@@ -581,6 +581,56 @@ public sealed partial class StructuredLogger : ILogger, IComponentMetadata, IInt
         if (!IsVerboseAcceptable) return;
         Log(KnownLogLevels.Verbose, category, messageTemplate, properties);
     }
+#else
+    // .NET 8 callers cannot use a params span. Without these overloads a call such
+    // as Information(category, "{card}", new LogProperty(...)) binds to the typed
+    // overload. The whole property then becomes the value and loses its visibility
+    // tag, and its text form shows the value.
+
+    /// <summary>Log with properties, for a .NET 8 caller.</summary>
+    [OverloadResolutionPriority(17)]
+    public void Log(LogLevel level, LogCategory category, string messageTemplate, params LogProperty[]? properties) =>
+        Log(level, category, messageTemplate, (IReadOnlyList<LogProperty>?)properties);
+
+    /// <summary>Information with properties, for a .NET 8 caller.</summary>
+    [OverloadResolutionPriority(17)]
+    public void Information(LogCategory category, string messageTemplate, params LogProperty[]? properties)
+    {
+        if (!IsInformationAcceptable) return;
+        Log(KnownLogLevels.Information, category, messageTemplate, (IReadOnlyList<LogProperty>?)properties);
+    }
+
+    /// <summary>Debug with properties, for a .NET 8 caller.</summary>
+    [OverloadResolutionPriority(17)]
+    public void Debug(LogCategory category, string messageTemplate, params LogProperty[]? properties)
+    {
+        if (!IsDebugAcceptable) return;
+        Log(KnownLogLevels.Debug, category, messageTemplate, (IReadOnlyList<LogProperty>?)properties);
+    }
+
+    /// <summary>Warning with properties, for a .NET 8 caller.</summary>
+    [OverloadResolutionPriority(17)]
+    public void Warning(LogCategory category, string messageTemplate, params LogProperty[]? properties)
+    {
+        if (!IsWarningAcceptable) return;
+        Log(KnownLogLevels.Warning, category, messageTemplate, (IReadOnlyList<LogProperty>?)properties);
+    }
+
+    /// <summary>Error with properties, for a .NET 8 caller.</summary>
+    [OverloadResolutionPriority(17)]
+    public void Error(LogCategory category, string messageTemplate, params LogProperty[]? properties)
+    {
+        if (!IsErrorAcceptable) return;
+        Log(KnownLogLevels.Error, category, messageTemplate, (IReadOnlyList<LogProperty>?)properties);
+    }
+
+    /// <summary>Verbose with properties, for a .NET 8 caller.</summary>
+    [OverloadResolutionPriority(17)]
+    public void Verbose(LogCategory category, string messageTemplate, params LogProperty[]? properties)
+    {
+        if (!IsVerboseAcceptable) return;
+        Log(KnownLogLevels.Verbose, category, messageTemplate, (IReadOnlyList<LogProperty>?)properties);
+    }
 #endif
 
     // -------------------------------------------------------------------------
