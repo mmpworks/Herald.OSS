@@ -317,6 +317,17 @@ public sealed class TypedArgsCSharp12BindingTests
     [InlineData("null, null, \"x\"")]
     [InlineData("null, null, \"x\", \"y\"")]
     [InlineData("null, null, \"x\", \"y\", 5")]
+    [InlineData("null, null, \"x\", \"y\", (byte)3")]
+    [InlineData("null, null, null, null, 5")]
+    [InlineData("null, null, null, null, (byte)3")]
+    [InlineData("null, null, null, \"y\"")]
+    [InlineData("null, null, null, \"y\", 5")]
+    [InlineData("null, null, null, \"y\", (byte)3")]
+    [InlineData("null, null, \"x\", null")]
+    [InlineData("null, null, \"x\", null, 5")]
+    [InlineData("null, null, \"x\", null, (byte)3")]
+    [InlineData("null, null, default, default, default")]
+    [InlineData("v, v, \"x\", v, 5")]
     [InlineData("default")]
     [InlineData("null, default")]
     [InlineData("default, null")]
@@ -330,6 +341,61 @@ public sealed class TypedArgsCSharp12BindingTests
 
         logged.Properties.Should().BeEmpty();
         logged.Message.Should().Be("{A}");
+    }
+
+    [Fact]
+    public void Only_values_that_fit_the_context_overload_are_lost_after_a_category()
+    {
+        // The rule in the CHANGELOG, checked for every mix of these values up to
+        // five: null (N), string (s), int (i), byte (b) and bool (t). A call that
+        // does not bind to a typed overload loses its values. On .NET 9 and later
+        // a single null binds to the LogProperty overload, with the same result.
+        var text = new Dictionary<char, string>
+        {
+            ['N'] = "null", ['s'] = "\"x\"", ['i'] = "7", ['b'] = "(byte)3", ['t'] = "true",
+        };
+        var shapes = new List<string>();
+        IEnumerable<string> longest = new[] { string.Empty };
+        for (var count = 1; count <= 5; count++)
+        {
+            longest = longest.SelectMany(s => text.Keys.Select(k => s + k)).ToList();
+            shapes.AddRange(longest);
+        }
+
+        static bool FitsContextOverload(string s) =>
+            s[0] == 'N'
+            && (s.Length < 2 || s[1] == 'N')
+            && s.Skip(2).Take(2).All(v => v is 'N' or 's')
+            && (s.Length < 5 || s[4] is 'i' or 'b');
+
+        var compilation = Compile(string.Join("\n", shapes.Select(s =>
+            $"log.Information(LogCategory.App, \"t\", {string.Join(", ", s.Select(v => text[v]))});")));
+        Errors(compilation).Should().BeEmpty();
+        var tree = compilation.SyntaxTrees.Single();
+        var model = compilation.GetSemanticModel(tree);
+        var lost = tree.GetRoot().DescendantNodes().OfType<InvocationExpressionSyntax>()
+            .Select(call => ((IMethodSymbol)model.GetSymbolInfo(call).Symbol!).Parameters)
+            .Zip(shapes, (parameters, shape) => (parameters, shape))
+            .Where(c => c.parameters.All(p => p.Name != "arg1"))
+            .Select(c => c.shape).ToList();
+
+        lost.Should().Equal(shapes.Where(FitsContextOverload));
+        lost.Should().HaveCount(16);
+    }
+
+    [Theory]
+    [InlineData("\"t\", \"a\", default, \"c\"", new object?[] { "a" })]
+    [InlineData("\"t\", \"a\", default, null", new object?[] { "a" })]
+    [InlineData("LogCategory.App, \"t\", \"a\", default, \"c\"", new object?[] { "a" })]
+    [InlineData("LogCategory.App, \"t\", (string?)null, default", new object?[] { null })]
+    [InlineData("LogCategory.App, \"t\", (string?)null, null, default", new object?[] { null, null })]
+    public void Untyped_default_loses_itself_and_the_nulls_and_strings_after_it(
+        string arguments, object?[] expected)
+    {
+        // Known limit: the default takes the place of the guard, and a string or
+        // null after it becomes a property name.
+        RunAgainstCapturingSink($"log.Information({arguments});")
+            .Properties.Select(p => p.Value).Should().Equal(expected);
     }
 
     [Fact]
@@ -351,6 +417,9 @@ public sealed class TypedArgsCSharp12BindingTests
     [InlineData("arg1: null, arg2: null", new object?[] { null, null })]
     [InlineData("arg1: null, arg2: null, arg3: \"x\"", new object?[] { null, null, "x" })]
     [InlineData("arg1: default, arg2: default", new object?[] { null, null })]
+    [InlineData("arg1: null, arg2: null, arg3: default", new object?[] { null, null, null })]
+    [InlineData("(string?)null, default(string)", new object?[] { null, null })]
+    [InlineData("(string?)null, null, default(string)", new object?[] { null, null, null })]
     [InlineData("(string?)null", new object?[] { null })]
     [InlineData("(string?)null, null", new object?[] { null, null })]
     [InlineData("(string?)null, null, \"x\"", new object?[] { null, null, "x" })]

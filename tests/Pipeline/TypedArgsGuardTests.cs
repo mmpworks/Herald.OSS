@@ -160,6 +160,34 @@ public sealed class TypedArgsGuardTests
     }
 
     [Fact]
+    public void Two_untyped_defaults_after_a_category_are_not_logged_as_values()
+    {
+        var (logger, sink) = BuildPipeline();
+
+        logger.Information(LogCategory.App, "{A} {B}", default, default);
+
+#if NET9_0_OR_GREATER
+        // The call binds to the overload that takes LogProperty values.
+        sink.Captured.Single().Message.Should().Be("[Template error: ArgumentNullException] {A} {B}");
+#else
+        sink.Captured.Single().Message.Should().Be("{A} {B}");
+#endif
+    }
+
+    [Fact]
+    public void Trailing_dynamic_string_reaches_the_sink()
+    {
+        // The run-time binder ignores the overload priority on every C# version.
+        var (logger, sink) = BuildPipeline();
+        dynamic text = "end";
+
+        logger.Information("{A} {B}", 1, text);
+        logger.Information("{A} {B} {C}", 1, 2, text);
+
+        sink.Captured.Select(e => e.Message).Should().Equal("1 end", "1 2 end");
+    }
+
+    [Fact]
     public void Single_LogProperty_is_a_property_where_the_span_overload_exists()
     {
         var (logger, sink) = BuildPipeline();

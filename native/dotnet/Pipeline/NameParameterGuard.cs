@@ -26,13 +26,17 @@ namespace MMP.Herald.Pipeline;
 /// Two kinds of call still lose a value with no diagnostic:
 /// </para>
 /// <list type="bullet">
-///   <item>An untyped <c>default</c> or <c>new()</c> directly after the values
-///   converts to this type. Write the type: <c>default(string)</c>.</item>
+///   <item>An untyped <c>default</c> or <c>new()</c> after the first value can
+///   convert to this type. That value is lost, and so is each <c>null</c> or
+///   string after it. Write the type: <c>default(string)</c>.</item>
 ///   <item>After a <c>LogCategory</c>, values that fit the overload with
-///   <c>context</c> and <c>properties</c> bind to that overload. Examples are
-///   one to four untyped <c>null</c> values, and two untyped <c>null</c> values
-///   followed by a string. Name the values, <c>arg1: null, arg2: null</c>, or
-///   cast the first one, <c>(string?)null</c>.</item>
+///   <c>context</c> and <c>properties</c> bind to that overload. This is the
+///   case when value 1 and value 2 are an untyped <c>null</c> or
+///   <c>default</c>, values 3 and 4 are strings or <c>null</c>, and value 5
+///   converts to <c>int</c>. It also applies to a call with only the first of
+///   these values. Name the values, <c>arg1: null, arg2: null</c>. The other
+///   way is to give the first value and every <c>default</c> a type:
+///   <c>(string?)null, default(string)</c>.</item>
 /// </list>
 /// </summary>
 [EditorBrowsable(EditorBrowsableState.Never)]
