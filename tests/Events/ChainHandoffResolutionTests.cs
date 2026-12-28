@@ -165,11 +165,12 @@ public sealed class ChainHandoffResolutionTests
             new LogProperty("card", CallerText, Visibility: LogPropertyVisibility.PiiSensitive));
     }
 
-    // The standard factory resolves before the enrichers, the deferred one after.
+    // Both factories resolve before the enrichers, so an enricher that copies a
+    // value to another place copies text and not the object.
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void An_enricher_sees_resolved_values_on_the_standard_factory_only(bool deferred)
+    public void An_enricher_sees_resolved_values(bool deferred)
     {
         Tenant.Value = CallerTenant;
         var card = new Probe();
@@ -179,7 +180,23 @@ public sealed class ChainHandoffResolutionTests
         Create("t", [new LogProperty("card", card, Visibility: LogPropertyVisibility.PiiSensitive),
             LogProperty.Lazy("n", factory)], spy, deferred);
 
-        spy.Seen.Should().Equal(deferred ? [card, factory] : [CallerText, 42]);
+        spy.Seen.Should().Equal(CallerText, 42);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_value_that_an_enricher_copies_is_text(bool deferred)
+    {
+        Tenant.Value = CallerTenant;
+        var card = new Probe();
+
+        var e = Create("t", [new LogProperty("card", card, Visibility: LogPropertyVisibility.PiiSensitive)],
+            new Copier(), deferred);
+
+        e.GetProperty("copy")!.Value.Value.Should().Be(CallerText);
+        e.Context["copy"].Should().Be(CallerText);
+        card.TextCalls.Should().Equal(OnCaller);
     }
 
     // A known limit, not a wish: the outer property is untagged, so the tag of
@@ -477,6 +494,16 @@ public sealed class ChainHandoffResolutionTests
 
         public void Enrich(LogEventEnrichmentContext context) =>
             Seen = context.Properties.Select(static p => p.Value).ToArray();
+    }
+
+    private sealed class Copier : ILogEnricher
+    {
+        public void Enrich(LogEventEnrichmentContext context)
+        {
+            var value = context.Properties[0].Value;
+            context.AddProperty("copy", value);
+            context.SetContextValue("copy", value);
+        }
     }
 
     private sealed class SerilogReplacer(object? value) : ILogEventEnricher
