@@ -19,14 +19,35 @@ this project adheres to [Semantic Versioning](https://semver.org/).
     a method that makes a typed call runs.
   - What to do: rebuild the assembly. For a library, use a build made against
     this version.
-  - Source changes: none for calls that pass values, and none for calls that
-    use named arguments such as `name1: "UserId"`. Three call forms now give a
-    compile error. (1) An untyped `null` as a trailing value, such as
-    `Information("{A} {B}", "a", null)`. Earlier versions accepted this call
-    and lost the value on every C# version. Write `(string?)null`. (2) A 17th
-    positional value that is a string. Earlier versions used it as a property
-    name. (3) A method group converted to a delegate that lists the name
-    parameters. Use a lambda.
+  - Throws at run time: a trailing `dynamic` value that is `null` when the call
+    runs, with at least one other value before it. `dynamic v = null;
+    log.Information("{A} {B}", "a", v)` compiles with no warning and throws
+    `RuntimeBinderException`. Earlier versions logged `a {B}` and lost the
+    value. Write `(object?)v`; the call then logs both values.
+  - Binds to a different overload with no error, on every C# version: a
+    dictionary followed by an untyped `null` in the form with a category, such
+    as `Information(LogCategory.App, "t", dictionary, null)`. Earlier versions
+    logged the dictionary as a property. The call now binds to the overload
+    with `context` and `properties`, so the dictionary becomes the event
+    context and the event has no properties. To log the dictionary as a
+    property, remove the `null` or write `arg1: dictionary` without it.
+  - Compile errors. These call forms compiled before on at least one C#
+    version:
+    1. An untyped `null` as a trailing value, such as
+       `Information("{A} {B}", "a", null)`. Earlier versions lost the value on
+       every C# version. Write `(string?)null`.
+    2. Explicit type arguments with a name passed by position, such as
+       `Information<string>("{A}", "a", "UserId")`. Write `name1: "UserId"`.
+    3. A 17th value that is a string, after 16 values. C# 13 and later used it
+       as a property name. C# 12 already gave error CS0121 when the values
+       before it were also strings. Log 16 values or fewer.
+    4. A method group converted to a delegate that lists the name parameters.
+       Use a lambda.
+    5. A typed call with a trailing string inside an expression tree
+       (`Expression<Action>`), compiled with C# 12. The error is CS0854, as on
+       C# 13 and later. Use a delegate.
+  - Not affected: other calls that pass typed values, and named arguments such
+    as `name1: "UserId"`.
 
 ### Fixed
 
@@ -34,12 +55,22 @@ this project adheres to [Semantic Versioning](https://semver.org/).
   C# 12.** C# 12 is the default for a .NET 8 project. `Information("{A} {B}",
   "a", "b")` bound to the one-value overload, and `"b"` became the property
   name of `"a"`. The log line read `a {B}`, and the compiler gave no warning.
-  Three or more values with two trailing strings gave error CS0121. C# 12
-  ignores `[OverloadResolutionPriority]`, which selects the overload on C# 13
-  and later. The new guard parameter accepts no string, so the call binds to
-  the overload that takes every value on each C# version. The attribute stays.
-  The typed Serilog-compat overloads have no name parameters and are
-  unchanged. Pinned by `TypedArgsCSharp12BindingTests`.
+  Longer calls could lose two values: `Information("{A} {B} {C} {D}", 1, "b",
+  "c", "d")` logged `1 b {C} {D}`. Three values with a trailing string could
+  give error CS0121 instead, for example `(1, 2, "c")`. **Logs written by an
+  assembly compiled with C# 12 may miss data.** C# 12 ignores
+  `[OverloadResolutionPriority]`, which selects the overload on C# 13 and
+  later. The new guard parameter accepts no string, so a call whose values all
+  have a type binds to the overload that takes every value on each C# version.
+  The attribute stays. The typed Serilog-compat overloads have no name
+  parameters and are unchanged. Pinned by `TypedArgsCSharp12BindingTests`.
+  Known gap: an untyped `default` or `new()` directly after the values
+  converts to the guard, and that value is lost with no warning. For `default`
+  this is the earlier behaviour. For `new()` the earlier result was a compile
+  error. Write the type, such as `default(string)`.
+- **The interceptor no longer ignores a property name passed by position.** A
+  call with an argument after the values now stays on the run-time path, which
+  uses the name. A call with `name1:` already did.
 - **A `with` copy of `LogEvent` no longer answers `GetProperty` from the
   original properties.** `LogEvent` caches a property-name index on the first
   `GetProperty` or `HasProperty` call. The compiler-generated copy constructor
