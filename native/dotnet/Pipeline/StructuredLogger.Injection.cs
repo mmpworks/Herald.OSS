@@ -31,8 +31,9 @@ public sealed partial class StructuredLogger
     // sees injection refusals on the same channel with a greppable source.
     private const string ExternalInjectionNoticeSource = "@herald.runtime.external-event-injection";
 
-    // No factory builds an injected event, so its properties are resolved at the
-    // injection entry. The same rule as the factories; no copy when none needs work.
+    // No factory of this pipeline builds an injected or forwarded event, so its
+    // properties are resolved at the entry. The same rule as the factories; no
+    // copy when none needs work.
     // A null event goes on to the pipeline unchanged, as before.
     private static LogEvent WithResolvedProperties(LogEvent logEvent)
     {
@@ -52,8 +53,14 @@ public sealed partial class StructuredLogger
     /// entry-point discrimination — external callers hit the consent boundary,
     /// Herald's own forwarders do not. See
     /// docs/design/external-event-injection-switch.md (section 7.1).
+    ///
+    /// <para>
+    /// The properties are resolved here all the same. Application code can call
+    /// <see cref="PipelineBridge.Log(LogEvent)"/> with an event that no factory
+    /// built. An event that needs no work passes as the same instance.
+    /// </para>
     /// </summary>
-    internal void ForwardPrebuilt(LogEvent logEvent) => _pipeline.Log(logEvent);
+    internal void ForwardPrebuilt(LogEvent logEvent) => _pipeline.Log(WithResolvedProperties(logEvent));
 
     // Explicit IInternalLogForwarder implementation. The interface is internal
     // (Herald-internal trust signal), so it is implemented explicitly and simply

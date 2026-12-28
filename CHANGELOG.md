@@ -86,7 +86,9 @@ this project adheres to [Semantic Versioning](https://semver.org/).
   applies to a pipeline built with `AllowExternalEventInjection()`. A lazy value
   runs there, also for an event that a filter drops later, and a `PiiSensitive`
   value becomes a string there. Your event is not changed. An event that needs
-  no such work reaches the pipeline as the same instance.
+  no such work reaches the pipeline as the same instance. An event that your code
+  gives to `PipelineBridge.Log` gets the same treatment, with or without that
+  setting.
 - **The async sink no longer boxes numbers at the handoff.** `FastPathAsyncSink`
   (`WithFastAsyncSink`) boxed each number on the calling thread: 24 bytes for
   `int`, `long`, `double`, `bool`, `DateTime` and `TimeSpan`, and 32 bytes for
