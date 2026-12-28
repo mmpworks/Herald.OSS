@@ -60,7 +60,9 @@ public static class NameResolverCache
 
     private static readonly ConcurrentDictionary<NameCacheKey, string[]> _entries = new();
 
-    // Largest number of values any entry was stored for. It only grows.
+    // Largest number of values any entry was stored for. An insert raises it
+    // after the entry is stored, and Reset clears it before the entries. In
+    // that order, an entry that survives a concurrent Reset is still in range.
     private static int _widestArity;
 
     private static int _onCapHitFired; // 0/1, set via Interlocked.Exchange.
@@ -102,8 +104,8 @@ public static class NameResolverCache
     /// <summary>
     /// Cache-only lookup for a template, whatever the number of values. When
     /// the template is cached for more than one number of values, the result
-    /// is the array with the fewest names. Code that knows the number of
-    /// values uses
+    /// is the array with the most names, so it is not shorter than the array
+    /// of an earlier call. Code that knows the number of values uses
     /// <see cref="TryGetCached(IPropertyNamingPolicy,string,int,out string[])"/>,
     /// which does one dictionary lookup; this overload does one per number of
     /// values until it finds an entry.
@@ -116,8 +118,7 @@ public static class NameResolverCache
         if (policy is null) throw new ArgumentNullException(nameof(policy));
         if (template is null) throw new ArgumentNullException(nameof(template));
 
-        var widest = Volatile.Read(ref _widestArity);
-        for (var arity = 0; arity <= widest; arity++)
+        for (var arity = Volatile.Read(ref _widestArity); arity >= 0; arity--)
         {
             if (TryGetCached(policy, template, arity, out cached)) return true;
         }
@@ -281,11 +282,11 @@ public static class NameResolverCache
             return resolved;
         }
 
-        RaiseWidestArity(key.Arity);
-
         // GetOrAdd handles the race where two threads miss simultaneously —
         // the loser's array is discarded, the winner's stays in the cache.
-        return _entries.GetOrAdd(key, resolved);
+        var stored = _entries.GetOrAdd(key, resolved);
+        RaiseWidestArity(key.Arity);
+        return stored;
     }
 
     private static void RaiseWidestArity(int arity)
@@ -305,6 +306,7 @@ public static class NameResolverCache
     /// </summary>
     public static void Reset()
     {
+        Volatile.Write(ref _widestArity, 0);
         _entries.Clear();
         Interlocked.Exchange(ref _onCapHitFired, 0);
         Interlocked.Exchange(ref _lastCapHitNoticeTicks, 0);
