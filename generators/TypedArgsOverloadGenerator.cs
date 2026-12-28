@@ -213,7 +213,8 @@ public sealed class TypedArgsOverloadGenerator : IIncrementalGenerator
         // On cold miss the params-array is constructed, the policy runs
         // once, and the result is cached for every subsequent dispatch
         // through this template.
-        sb.Append("        var __names = TryGetCachedNames(template) ?? ResolveAndCacheNames(template");
+        sb.Append("        var __names = TryGetCachedNames(template, ").Append(arity)
+          .Append(") ?? ResolveAndCacheNames(template");
         for (var i = 1; i <= arity; i++)
         {
             sb.Append(", name").Append(i);

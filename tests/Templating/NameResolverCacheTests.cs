@@ -89,6 +89,37 @@ public sealed class NameResolverCacheTests
     }
 
     [Fact]
+    public void TryGetCached_finds_the_entry_of_the_given_value_count()
+    {
+        const string template = "{A} {B}";
+        var two = NameResolverCache.Resolve(PascalCasePolicy.Instance, template, new[] { "a", "b" });
+
+        NameResolverCache.TryGetCached(PascalCasePolicy.Instance, template, 2, out var hit).Should().BeTrue();
+        hit.Should().BeSameAs(two);
+        NameResolverCache.TryGetCached(PascalCasePolicy.Instance, template, 1, out var miss).Should().BeFalse();
+        miss.Should().BeNull();
+    }
+
+    [Fact]
+    public void TryGetCached_without_a_value_count_finds_an_entry_of_any_value_count()
+    {
+        const string template = "{A} {B}";
+        bool Find(out string[]? names) =>
+            NameResolverCache.TryGetCached(PascalCasePolicy.Instance, template, out names);
+
+        Find(out _).Should().BeFalse("the template has no entry yet");
+
+        var wide = NameResolverCache.Resolve(
+            PascalCasePolicy.Instance, template, Enumerable.Repeat("value", 20).ToArray());
+        Find(out var only).Should().BeTrue();
+        only.Should().BeSameAs(wide);
+
+        var narrow = NameResolverCache.Resolve(PascalCasePolicy.Instance, template, new[] { "a" });
+        Find(out var fewest).Should().BeTrue();
+        fewest.Should().BeSameAs(narrow);
+    }
+
+    [Fact]
     public void Concurrent_first_resolve_on_same_template_returns_consistent_array()
     {
         // Two threads racing on the cold miss for the same key — GetOrAdd
