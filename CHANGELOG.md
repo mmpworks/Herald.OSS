@@ -34,6 +34,11 @@ this project adheres to [Semantic Versioning](https://semver.org/).
   renderer, the console output and the live log view leave it out, as they do
   for `Silent`. Structured output (JSON, OTLP) still carries the value.
   `LogProperty.IsSilent` is now true for both.
+- **A hole with a capture mode or a format keeps the visibility tag.** For
+  `{@x}`, `{$x}` and `{x:N2}`, the console and the live log view now leave out a
+  `Silent` or `PiiSensitive` value, as they do for `{x}`. Before, they printed
+  it on a pipeline that does not use the kernel path. Structured output still
+  carries the value.
 - **`FastPathAsyncSink` turns a `PiiSensitive` value into a string on the
   calling thread.** This applies to a lazy value and to a value passed
   directly. An event without such a property allocates nothing more than
