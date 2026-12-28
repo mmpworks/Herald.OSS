@@ -106,8 +106,14 @@ if (herald.AsyncResource is { } resource)
 }
 ```
 
+This covers `WithAsyncLogging`, `WithBatching` and `WithFastAsyncSink`.
+Disposing the `QuickLogResult` itself does the same and also releases
+the sinks.
+
 Without the drain, async events queued at the moment of exit can be
-lost.
+lost. Herald installs no process-exit hook, so a program that returns
+without a dispose loses them. The wait for a stuck sink is bounded:
+events still queued after five seconds can be lost too.
 
 ## JSON config round-trip
 

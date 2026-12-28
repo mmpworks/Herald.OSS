@@ -166,6 +166,14 @@ public sealed partial class QuickLogBuilder
     /// wrapper with the JSON-supplied capacity. No event is lost during
     /// the swap.
     /// </para>
+    ///
+    /// <para>
+    /// <b>Shutdown.</b> Dispose the <see cref="QuickLogResult"/> before the
+    /// process exits. Dispose drains the queue, then releases the sinks. It
+    /// waits at most
+    /// <see cref="MMP.Herald.Pipeline.Kernel.FastPathAsyncSink.DefaultDrainTimeout"/>
+    /// for a stuck sink. Without a dispose, queued events are lost.
+    /// </para>
     /// </summary>
     public QuickLogBuilder WithFastAsyncSink(int boundedCapacity = 4096)
     {

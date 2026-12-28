@@ -8,6 +8,14 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **Disposing a pipeline built with `WithFastAsyncSink` no longer loses its
+  queued events.** `AsyncResource` was null for this sink, so dispose released
+  the sinks at once and the queue died with the process. `QuickLogResult.DisposeAsync`,
+  the adapters' dispose and a direct dispose of `AsyncResource` now drain the
+  queue first and dispose the sinks after it. A stuck sink ends the wait after
+  the existing five-second drain time-out. `AsyncResource` is now also set on
+  every hot-reload pipeline, because a reload can add the async sink. Pinned
+  by `FastAsyncSinkDisposalTests`.
 - **A `with` copy of `LogEvent` no longer answers `GetProperty` from the
   original properties.** `LogEvent` caches a property-name index on the first
   `GetProperty` or `HasProperty` call. The compiler-generated copy constructor
