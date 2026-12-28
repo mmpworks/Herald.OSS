@@ -10,7 +10,7 @@ namespace MMP.Herald.OSS.Tests.Generators;
 /// Golden-file regression tests for
 /// <see cref="TypedArgsOverloadGenerator"/>. The generator runs against
 /// no user input — it emits the StructuredLogger.TypedArgs.Generated
-/// partial file with 160 overloads + 5 dispatchers from internal model
+/// partial file with 160 generic overloads and 160 object fallbacks from internal model
 /// data. The test exercises a no-op compilation just to drive the
 /// generator and assert on key shape invariants.
 ///
@@ -64,10 +64,11 @@ public sealed class TypedArgsOverloadGeneratorGoldenTests
         text.Should().Contain("OverloadResolutionPriority",
             "every typed-args overload must carry [OverloadResolutionPriority] to defeat C#'s fewer-omitted-args tiebreaker");
 
-        // 5 levels x 16 arities x 2 forms. One overload without the guard is
-        // enough to lose a trailing string value for a C# 12 caller.
+        // 5 levels x 16 arities x 2 forms, each generic and with object values.
+        // One overload without the guard is enough to lose a trailing string
+        // value for a C# 12 caller.
         System.Text.RegularExpressions.Regex.Matches(text, "NameParameterGuard nameGuard = default,")
-            .Count.Should().Be(160, "every typed-args overload must carry the name-parameter guard");
+            .Count.Should().Be(320, "every typed-args overload and its object fallback must carry the name-parameter guard");
 
         // Task 4: Verbose + Debug + Information + Warning + Error must each surface.
         // (Renamed from Trace/Info/Warn in the Serilog-compat rename wave.)

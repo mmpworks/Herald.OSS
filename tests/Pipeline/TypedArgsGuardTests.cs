@@ -29,28 +29,76 @@ public sealed class TypedArgsGuardTests
     [Fact]
     public void Every_typed_overload_has_the_guard_directly_after_its_values()
     {
-        var levels = new[] { "Verbose", "Debug", "Information", "Warning", "Error" };
-        var typed = typeof(StructuredLogger)
-            .GetMethods(BindingFlags.Public | BindingFlags.Instance)
-            .Where(m => m.IsGenericMethodDefinition && levels.Contains(m.Name))
-            .ToList();
+        var typed = GuardedOverloads().Where(m => m.IsGenericMethodDefinition).ToList();
 
         typed.Should().HaveCount(160, "5 levels, 16 arities, with and without a category");
-        typed.Where(m => !HasGuardAfterValues(m)).Select(m => m.ToString()).Should().BeEmpty();
+        typed.Where(m => !HasGuardAfterValues(m, m.GetGenericArguments().Length)
+                || PriorityOf(m) != m.GetGenericArguments().Length)
+            .Select(m => m.ToString()).Should().BeEmpty();
     }
 
-    private static bool HasGuardAfterValues(MethodInfo method)
+    [Fact]
+    public void Every_typed_overload_has_an_object_fallback_with_a_lower_priority()
+    {
+        // The fallback takes a null that has no type. Its priority is below the
+        // default of 0, so every other applicable overload wins at C# 13.
+        var fallbacks = GuardedOverloads().Where(m => !m.IsGenericMethodDefinition).ToList();
+
+        fallbacks.Should().HaveCount(160, "one for each typed overload");
+        fallbacks.Where(m => !HasGuardAfterValues(m, ObjectCount(m)) || PriorityOf(m) != -1)
+            .Select(m => m.ToString()).Should().BeEmpty();
+        fallbacks.Select(m => (m.Name, HasCategory(m), ObjectCount(m))).Distinct()
+            .Should().HaveCount(160, "each level, form and arity has its own fallback");
+    }
+
+    private static IEnumerable<MethodInfo> GuardedOverloads()
+    {
+        var levels = new[] { "Verbose", "Debug", "Information", "Warning", "Error" };
+        return typeof(StructuredLogger)
+            .GetMethods(BindingFlags.Public | BindingFlags.Instance)
+            .Where(m => levels.Contains(m.Name))
+            // A generic overload counts without a guard too, so a missing guard fails the test.
+            .Where(m => m.IsGenericMethodDefinition || ObjectCount(m) > 0);
+    }
+
+    private static int ObjectCount(MethodInfo method) =>
+        method.GetParameters().Count(p => p.ParameterType == typeof(object));
+
+    private static bool HasCategory(MethodInfo method) =>
+        method.GetParameters()[0].ParameterType == typeof(LogCategory);
+
+    // Read as data: the net8.0 build declares its own internal copy of the attribute.
+    private static int? PriorityOf(MethodInfo method) =>
+        (int?)method.GetCustomAttributesData()
+            .SingleOrDefault(a => a.AttributeType.Name == "OverloadResolutionPriorityAttribute")
+            ?.ConstructorArguments[0].Value;
+
+    private static bool HasGuardAfterValues(MethodInfo method, int arity)
     {
         var parameters = method.GetParameters();
-        var firstValue = parameters[0].ParameterType == typeof(LogCategory) ? 2 : 1;
-        var arity = method.GetGenericArguments().Length;
+        var firstValue = HasCategory(method) ? 2 : 1;
         var guard = firstValue + arity;
 
         return parameters.Length == guard + 1 + arity
-            && parameters.Skip(firstValue).Take(arity).All(p => p.ParameterType.IsGenericMethodParameter)
+            && parameters.Skip(firstValue).Take(arity).All(p => method.IsGenericMethodDefinition
+                ? p.ParameterType.IsGenericMethodParameter
+                : p.ParameterType == typeof(object) && !p.IsOptional)
             && parameters[guard].ParameterType == typeof(NameParameterGuard)
             && parameters[guard].IsOptional
             && parameters.Skip(guard + 1).All(p => p.ParameterType == typeof(string) && p.IsOptional);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Dynamic_value_reaches_the_sink(bool isNull)
+    {
+        var (logger, sink) = BuildPipeline();
+        dynamic? value = isNull ? null : "b";
+
+        logger.Information("{A} {B}", "a", value);
+
+        PropertiesOf(sink).Should().Equal(("A", (object?)"a"), ("B", isNull ? null : (object?)"b"));
     }
 
     [Theory]

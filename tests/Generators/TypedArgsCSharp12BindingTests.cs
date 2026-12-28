@@ -106,16 +106,30 @@ public sealed class TypedArgsCSharp12BindingTests
     }
 
     [Theory]
-    [InlineData("log.Information(\"{A} {B}\", \"a\", null);")]
-    [InlineData("log.Information(LogCategory.App, \"{A} {B}\", \"a\", null);")]
-    public void Untyped_null_value_is_a_compile_error_and_never_a_lost_value(string call)
+    [InlineData("\"{A} {B}\", other, other", 2, false)]
+    [InlineData("\"{A} {B}\", other, other", 2, true)]
+    [InlineData("\"{A}\", other", 1, false)]
+    [InlineData("\"{A}\", other", 1, true)]
+    [InlineData("\"{A} {B}\", \"a\", null", 2, false)]
+    [InlineData("\"{A} {B}\", \"a\", null", 2, true)]
+    [InlineData("\"{A} {B}\", null, \"b\"", 2, false)]
+    [InlineData("\"{A} {B}\", null, null", 2, false)]
+    [InlineData("\"{A}\", null", 1, false)]
+    public void Call_binds_to_the_object_fallback(string arguments, int expectedArity, bool withCategory)
     {
-        // A bare null has no type, so no overload can infer T2 from it. The
-        // caller must see an error. Before the guard, the null became name1.
-        var compilation = Compile(call);
+        // Two groups reach the fallback at C# 12: a call with an untyped null,
+        // and a call whose values all have the static type object. For the
+        // second group C# prefers the method that is not generic.
+        var call = $"log.Information({(withCategory ? "LogCategory.App, " : string.Empty)}{arguments});";
+        var compilation = Compile("object other = 1; " + call);
+        Errors(compilation).Should().BeEmpty($"`{call}` must compile at C# 12");
 
-        Errors(compilation).Should().NotBeEmpty(
-            "a bare null cannot supply a value, so the compiler must reject the call");
+        var bound = BoundOverload(compilation, call);
+
+        bound.IsGenericMethod.Should().BeFalse();
+        bound.Parameters.Count(p => p.Type.SpecialType == SpecialType.System_Object)
+            .Should().Be(expectedArity);
+        bound.Parameters.Should().Contain(p => p.Type.Name == nameof(NameParameterGuard));
     }
 
     // ─── Run: does the sink receive every value? ─────────────────────────
@@ -261,16 +275,40 @@ public sealed class TypedArgsCSharp12BindingTests
     }
 
     [Theory]
-    [InlineData("log.Information(\"{A} {B}\", \"a\", v);")]
-    [InlineData("log.Information(LogCategory.App, \"{A} {B}\", \"a\", v);")]
-    public void Dynamic_null_value_throws_at_run_time(string call)
+    [InlineData("\"{A} {B}\", \"a\", v", "a", null)]
+    [InlineData("LogCategory.App, \"{A} {B}\", \"a\", v", "a", null)]
+    [InlineData("\"{A} {B}\", v, \"b\"", null, "b")]
+    [InlineData("\"{A} {B}\", v, v", null, null)]
+    [InlineData("\"{A} {B}\", 5, v", 5, null)]
+    [InlineData("\"{A} {B}\", \"a\", null", "a", null)]
+    [InlineData("LogCategory.App, \"{A} {B}\", \"a\", null", "a", null)]
+    [InlineData("\"{A} {B}\", null, \"b\"", null, "b")]
+    [InlineData("\"{A} {B}\", null, null", null, null)]
+    public void Null_without_a_static_type_reaches_the_sink(string arguments, object? first, object? second)
     {
-        // Known break, pinned so that a decision to change it is visible. The
-        // run-time binder cannot infer a type argument from null.
-        var act = () => RunAgainstCapturingSink("dynamic? v = null; " + call);
+        // The run-time binder and the compiler cannot infer a type argument
+        // from null. The object overloads need no type argument.
+        var logged = RunAgainstCapturingSink($"dynamic? v = null; log.Information({arguments});");
 
-        act.Should().Throw<TargetInvocationException>()
-            .WithInnerException<Microsoft.CSharp.RuntimeBinder.RuntimeBinderException>();
+        logged.Properties.Select(p => (p.Name, p.Value)).Should().Equal(("A", first), ("B", second));
+        logged.Message.Should().Be($"{first ?? "null"} {second ?? "null"}");
+    }
+
+    [Theory]
+    [MemberData(nameof(LevelAndForm))]
+    public void Dynamic_null_reaches_the_sink_on_every_level(string level, bool withCategory)
+    {
+        var category = withCategory ? "LogCategory.App, " : string.Empty;
+
+        RunAgainstCapturingSink($"dynamic? v = null; log.{level}({category}\"{{A}} {{B}}\", \"a\", v);")
+            .Properties.Select(p => p.Value).Should().Equal("a", null);
+    }
+
+    [Fact]
+    public void Untyped_null_is_named_from_the_argument_text_of_its_neighbours()
+    {
+        RunAgainstCapturingSink("log.Information(\"no holes\", user, null, 7);")
+            .Properties.First().Name.Should().Be("User");
     }
 
     [Theory]
@@ -349,6 +387,24 @@ public sealed class TypedArgsCSharp12BindingTests
         InterceptorsIn(RunInterceptorGenerator(Compile(call))).Should().BeEmpty();
 
         RunAgainstCapturingSink(call).Properties.Single().Name.Should().Be("UserId");
+    }
+
+    [Theory]
+    [InlineData("log.Information(\"{A} {B}\", \"a\", null);")]
+    [InlineData("log.Information(LogCategory.App, \"{A} {B}\", \"a\", null);")]
+    [InlineData("object other = 1; log.Information(\"{A} {B}\", other, other);")]
+    [InlineData("object other = 1; log.Information(LogCategory.App, \"{A}\", other);")]
+    [InlineData("dynamic? v = null; log.Information(\"{A} {B}\", \"a\", v);")]
+    [InlineData("dynamic v = \"b\"; log.Information(\"{A} {B}\", \"a\", v);")]
+    public void Fallback_or_dynamic_call_is_not_intercepted(string body)
+    {
+        // The generator emits generic interceptors only. One of those on a
+        // fallback call has the wrong signature (CS9144). A dynamic call has no
+        // overload at compile time.
+        var updated = RunInterceptorGenerator(Compile(body));
+
+        Errors(updated).Should().BeEmpty();
+        InterceptorsIn(updated).Should().BeEmpty();
     }
 
     // ─── Harness ─────────────────────────────────────────────────────────
@@ -453,7 +509,7 @@ public sealed class TypedArgsCSharp12BindingTests
             .Where(d => d.Severity == DiagnosticSeverity.Error)
             .Select(d => d.ToString());
 
-    // Loaded once: this class compiles about 100 small snippets.
+    // Loaded once: this class compiles more than 100 small snippets.
     private static readonly Lazy<ImmutableArray<MetadataReference>> References = new(() =>
     {
         var trusted = (string?)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") ?? string.Empty;
