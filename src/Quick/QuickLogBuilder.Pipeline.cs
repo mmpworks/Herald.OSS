@@ -580,19 +580,32 @@ public sealed partial class QuickLogBuilder
     /// <para>
     /// Pass <c>null</c> for <paramref name="minLevel"/> to inherit the
     /// pipeline minimum, or <c>null</c> for <paramref name="triggerLevel"/>
-    /// to use the conventional "error" trigger. Make sure the
-    /// <c>flightRecorder</c> step appears in your pipeline strategy —
-    /// the <see cref="Configuration.PipelineStrategy.Default"/> already
-    /// places it before filtering.
+    /// to use the conventional "error" trigger. Herald places the
+    /// <c>flightRecorder</c> step directly before filtering when your
+    /// pipeline strategy does not list it.
     /// </para>
     ///
     /// <para>
-    /// <b>Edition:</b> the decorator itself is Community. The canonical
-    /// shape — <c>bufferSize: 200</c>, no minimum-level override, and a
-    /// null-or-<c>"error"</c> trigger — is free to use. Any deviation
-    /// (larger buffer, different trigger level, explicit minimum-level
-    /// override) requires the Pro edition; the gate fires here via
-    /// <see cref="Configuration.FlightRecorderCommunityShape.RequireConfigurabilityEdition"/>.
+    /// <b>What is held:</b> with <paramref name="minLevel"/> above the pipeline
+    /// minimum, the recorder holds events from the pipeline minimum up to
+    /// <paramref name="minLevel"/>. Otherwise it holds every event below the
+    /// pipeline minimum. Custom filters and per-sink minimum levels still
+    /// apply to replayed events.
+    /// </para>
+    ///
+    /// <para>
+    /// <b>Cost:</b> a held event is built in full, so <c>IsEnabled</c> returns
+    /// true for the levels the recorder holds and each held call allocates. A
+    /// logger with no recorder keeps the zero-allocation reject path. The
+    /// recorder also moves the pipeline off the kernel path, so use
+    /// <see cref="WithSampling"/> and async logging with it:
+    /// <c>WithFastSampling</c> and <c>WithFastAsyncSink</c> act on the kernel
+    /// path only.
+    /// </para>
+    ///
+    /// <para>
+    /// <b>Sensitive data:</b> event processors run when events are replayed, so
+    /// held events keep their original values in memory until then.
     /// </para>
     /// </summary>
     public QuickLogBuilder WithFlightRecorder(

@@ -52,8 +52,7 @@ public static class ConfigDiffDetector
             oldConfig.PipelinePolicy.HotReloadEnabled != newConfig.PipelinePolicy.HotReloadEnabled ||
             (oldConfig.PipelinePolicy.PostFilteringPolicy is not null) !=
             (newConfig.PipelinePolicy.PostFilteringPolicy is not null) ||
-            (oldConfig.PipelinePolicy.FlightRecorderPolicy is not null) !=
-            (newConfig.PipelinePolicy.FlightRecorderPolicy is not null) ||
+            !Equals(oldConfig.PipelinePolicy.FlightRecorderPolicy, newConfig.PipelinePolicy.FlightRecorderPolicy) ||
             // Compare the effective filter LIST presence (folds the legacy single slot),
             // so a sampling/throttling/adaptive change triggers a pipeline rebuild.
             ((oldConfig.PipelinePolicy.EffectiveFilters?.Count ?? 0) > 0) !=

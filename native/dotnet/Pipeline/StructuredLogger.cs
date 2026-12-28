@@ -36,7 +36,8 @@ public sealed partial class StructuredLogger : ILogger, IComponentMetadata, IInt
     // the minimum-level dictionary lookup entirely and compare ranks
     // directly. When <c>-1</c>, either the registry or the minimum level
     // is null and every call is accepted.
-    private readonly int _minimumLevelRank = -1;
+    // Written again only by RecomputeAcceptables on a hot reload.
+    private int _minimumLevelRank = -1;
 
     // Direct rank-by-key map captured at construction. Replaces the
     // virtual <c>_levelRegistry.GetRank(level)</c> dispatch on the reject
@@ -323,6 +324,7 @@ public sealed partial class StructuredLogger : ILogger, IComponentMetadata, IInt
     {
         if (_rankByKey is null || newMinimumLevel is null)
         {
+            System.Threading.Volatile.Write(ref _minimumLevelRank, -1);
             // No registry / no minimum → accept-all.
             System.Threading.Volatile.Write(ref _isVerboseAcceptable, true);
             System.Threading.Volatile.Write(ref _isDebugAcceptable, true);
@@ -334,6 +336,7 @@ public sealed partial class StructuredLogger : ILogger, IComponentMetadata, IInt
         }
 
         var rank = _rankByKey.TryGetValue(newMinimumLevel.Key, out var r) ? r : int.MaxValue;
+        System.Threading.Volatile.Write(ref _minimumLevelRank, rank);
 
         System.Threading.Volatile.Write(ref _isVerboseAcceptable,     EvalAccept(_rankByKey, KnownLogLevels.Verbose, rank));
         System.Threading.Volatile.Write(ref _isDebugAcceptable,       EvalAccept(_rankByKey, KnownLogLevels.Debug, rank));
@@ -1092,7 +1095,7 @@ public sealed partial class StructuredLogger : ILogger, IComponentMetadata, IInt
             level,
             category,
             messageTemplate,
-            properties,
+            ApplyChainTransforms(properties),
             _defaultContext,
             context,
             eventId);
@@ -1298,8 +1301,71 @@ public sealed partial class StructuredLogger : ILogger, IComponentMetadata, IInt
     /// Atomically install or clear the fast-path dynamic-level resolver.
     /// Same lifecycle as the other kernel-aware companions.
     /// </summary>
-    internal void InstallFastPathDynamicLevel(FastPathDynamicLevel? resolver) =>
+    internal void InstallFastPathDynamicLevel(FastPathDynamicLevel? resolver)
+    {
+        // With a flight recorder the switch decides show-or-hold inside the
+        // recorder. Rejecting here would lose the event before it is held.
+        if (_recorderGate is { } gate)
+        {
+            gate.LiveLevel = resolver;
+            resolver = null;
+        }
+
         System.Threading.Interlocked.Exchange(ref _fastDynamicLevel, resolver);
+    }
+
+    // The level gate of the current pipeline's flight recorder, if it has one.
+    private volatile FlightRecorderLevelGate? _recorderGate;
+
+    // The logger whose fast-path companions apply to this one: the parent for a
+    // ForContext child, otherwise null (this logger owns its own).
+    private StructuredLogger? _companionOwner;
+
+    private LogLevel? _entryLevel;
+
+    /// <summary>
+    /// Record the recorder gate and entry level of the pipeline this logger was
+    /// built with, so a hot reload can hand both to the live logger.
+    /// </summary>
+    internal void AdoptRecorderGate(FlightRecorderLevelGate? gate, LogLevel entryLevel)
+    {
+        _recorderGate = gate;
+        _entryLevel = entryLevel;
+    }
+
+    internal LogLevel? RecorderEntryLevelOrNull => _recorderGate?.CaptureFloor;
+
+    /// <summary>
+    /// Hot reload: take the entry gate of the freshly built pipeline. Without
+    /// this the live logger keeps the entry level it was constructed with, and
+    /// events the new pipeline wants never reach it.
+    /// </summary>
+    internal void AdoptEntryGateFrom(StructuredLogger rebuilt)
+    {
+        AdoptRecorderGate(rebuilt._recorderGate, rebuilt._entryLevel!);
+        RecomputeAcceptables(rebuilt._entryLevel);
+    }
+
+    // The kernel applies fast redaction and enrichment to its property span.
+    // Events that take the decorator chain need the same treatment, or a rule
+    // set installed with WithFastRedaction silently does nothing for them.
+    private IReadOnlyList<LogProperty>? ApplyChainTransforms(IReadOnlyList<LogProperty>? properties)
+    {
+        var owner = _companionOwner ?? this;
+        var redactor = System.Threading.Volatile.Read(ref owner._fastRedactor);
+        var enricher = System.Threading.Volatile.Read(ref owner._fastEnricher);
+        if (redactor is null && enricher is null) return properties;
+
+        ReadOnlySpan<LogProperty> span = properties switch
+        {
+            null => default,
+            LogProperty[] array => array,
+            _ => CopyPropertiesToSpan(properties),
+        };
+        if (redactor is not null) span = redactor.Apply(span);
+        if (enricher is not null) span = enricher.Apply(span);
+        return span.ToArray();
+    }
 
     /// <summary>Read the active fast-path dynamic level. Volatile-read.</summary>
     internal FastPathDynamicLevel? FastPathDynamicLevelOrNull =>
@@ -1537,7 +1603,7 @@ public sealed partial class StructuredLogger : ILogger, IComponentMetadata, IInt
             MergeContexts(_defaultContext, defaultContext),
             _includeCallerInfo,
             _levelRegistry,
-            _minimumLevel,
+            _entryLevel ?? _minimumLevel,
             _kernelHolder,
             _dateTimeProvider,
             _namingPolicy,
@@ -1547,7 +1613,12 @@ public sealed partial class StructuredLogger : ILogger, IComponentMetadata, IInt
             // re-coalesced to Default would publish its refusal/announcement to the
             // wrong host buffer and re-open the cross-host bleed. Non-negotiable;
             // pinned by RuntimeNoticePerHostIsolationStressTests.
-            _runtimeMessages);
+            _runtimeMessages)
+        {
+            _companionOwner = _companionOwner ?? this,
+            _fastRedactor = FastPathRedactorOrNull,
+            _fastEnricher = FastPathEnricherOrNull,
+        };
     }
 
     // -------------------------------------------------------------------------

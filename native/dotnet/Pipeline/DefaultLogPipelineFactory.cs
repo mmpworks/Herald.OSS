@@ -89,6 +89,10 @@ public sealed class DefaultLogPipelineFactory : ILogPipelineFactory
         ArgumentNullException.ThrowIfNull(failureSink);
         ArgumentNullException.ThrowIfNull(policy);
 
+        // A configured recorder needs its step in the strategy. Done before both
+        // phases so chain assembly and kernel eligibility read the same steps.
+        policy = FlightRecorderLevelGate.EnsureStep(policy);
+
         // Phase 1: assemble the decorator chain bottom-up (event factory, level
         // floor, filters, sink disposal, strategy steps).
         var assembly = AssembleDecoratorChain(
@@ -138,6 +142,15 @@ public sealed class DefaultLogPipelineFactory : ILogPipelineFactory
 
         var filters = BuildFilters(levelRegistry, policy, effectiveMinimum);
 
+        // With a flight recorder ahead of filtering, the recorder makes the level
+        // decision and the entry gate opens to the lowest level it holds.
+        var recorderGate = FlightRecorderLevelGate.TryCreate(levelRegistry, policy, filters[0]);
+        if (recorderGate is not null)
+        {
+            filters.RemoveAt(0);
+            effectiveMinimum = recorderGate.CaptureFloor;
+        }
+
         ILogger pipeline = routedSinks;
         var builder = new PipelineAssemblyBuilder(pipeline, pipelineAccessor);
 
@@ -157,10 +170,10 @@ public sealed class DefaultLogPipelineFactory : ILogPipelineFactory
         for (var i = steps.Count - 1; i >= 0; i--)
         {
             var step = steps[i];
-            ApplyStep(step, builder, policy, filters, failureSink, useDeferredRendering, templateParser, pipelineAccessor, levelRegistry);
+            ApplyStep(step, builder, policy, filters, failureSink, useDeferredRendering, templateParser, pipelineAccessor, levelRegistry, recorderGate);
         }
 
-        return new ChainAssembly(builder, eventFactory, effectiveMinimum, useDeferredRendering);
+        return new ChainAssembly(builder, eventFactory, effectiveMinimum, useDeferredRendering, recorderGate);
     }
 
     // Phase 2 of Create: compile the kernel fast path, build the StructuredLogger
@@ -199,6 +212,8 @@ public sealed class DefaultLogPipelineFactory : ILogPipelineFactory
             // See docs/design/announcement-channel-per-host-routing.md.
             runtimeMessages: _runtimeMessages);
 
+        built.Logger.AdoptRecorderGate(assembly.RecorderGate, assembly.EffectiveMinimum);
+
         return built with { KernelDiagnostic = kernelDiagnostic };
     }
 
@@ -211,17 +226,20 @@ public sealed class DefaultLogPipelineFactory : ILogPipelineFactory
         public readonly ILogEventFactory EventFactory;
         public readonly LogLevel EffectiveMinimum;
         public readonly bool UseDeferredRendering;
+        public readonly FlightRecorderLevelGate? RecorderGate;
 
         public ChainAssembly(
             PipelineAssemblyBuilder builder,
             ILogEventFactory eventFactory,
             LogLevel effectiveMinimum,
-            bool useDeferredRendering)
+            bool useDeferredRendering,
+            FlightRecorderLevelGate? recorderGate)
         {
             Builder = builder;
             EventFactory = eventFactory;
             EffectiveMinimum = effectiveMinimum;
             UseDeferredRendering = useDeferredRendering;
+            RecorderGate = recorderGate;
         }
     }
 
@@ -443,14 +461,18 @@ public sealed class DefaultLogPipelineFactory : ILogPipelineFactory
         bool useDeferredRendering,
         MessageTemplateParser templateParser,
         PipelineAccessor? pipelineAccessor,
-        ILogLevelRegistry levelRegistry)
+        ILogLevelRegistry levelRegistry,
+        FlightRecorderLevelGate? recorderGate)
     {
         var handler = PipelineStepHandlerRegistry.Resolve(step.Name);
         if (handler is not null)
         {
             var context = new PipelineStepApplyContext(
                 step, builder, policy, filters, failureSink,
-                useDeferredRendering, templateParser, pipelineAccessor, levelRegistry);
+                useDeferredRendering, templateParser, pipelineAccessor, levelRegistry)
+            {
+                RecorderLevelGate = recorderGate,
+            };
             handler.Apply(context);
             return;
         }
