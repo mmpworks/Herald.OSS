@@ -89,14 +89,21 @@ public sealed class PrivateValuesOnEveryRouteTests
     {
         public List<object?> Values { get; } = new();
         public List<string> Messages { get; } = new();
+        public List<LogProperty> Properties { get; } = new();
 
         public void Log(LogEvent logEvent)
         {
             Values.AddRange(logEvent.Properties.Select(p => p.Value));
+            Properties.AddRange(logEvent.Properties);
             Messages.Add(logEvent.Message);
         }
 
-        public void Log(in LogEventBuffer buffer) => Log(buffer.ToLogEvent());
+        public void Log(in LogEventBuffer buffer)
+        {
+            // A sink can read these slots as they are, so they count as values.
+            foreach (var slot in buffer.CompactProperties) Values.Add(slot.Value);
+            Log(buffer.ToLogEvent());
+        }
     }
 
     // The recorder replays on the thread of the trigger line. A private number
@@ -154,5 +161,46 @@ public sealed class PrivateValuesOnEveryRouteTests
 
         Assert.Equal(new object?[] { Secret, Secret, 2 }, sink.Values);
         Assert.All(sink.Messages, message => Assert.DoesNotContain(Secret, message));
+    }
+
+    // A typed, interpolated or object call can put a whole property in a value
+    // slot. The property comes out again, with its own name and tag.
+    [Theory]
+    [InlineData("mixed", false)]
+    [InlineData("mixed", true)]
+    [InlineData("object", false)]
+    [InlineData("object", true)]
+    [InlineData("interpolated", false)]
+    [InlineData("interpolated", true)]
+    [InlineData("context", false)]
+    public async Task A_property_inside_a_typed_call_keeps_its_tag(string form, bool isAsync)
+    {
+        // The file writes text from the slots; the sink gets full properties.
+        var folder = Directory.CreateTempSubdirectory("herald-private-").FullName;
+        var sink = new PropertySink();
+        var builder = QuickLogBuilder.Create().WithMinimumLevel("information").WithKernelTestSink(sink)
+            .WithFileSink(Path.Combine(folder, "a.log"));
+        var result = (isAsync ? builder.WithFastAsyncSink() : builder).BuildAndCommit();
+        var Card = new LogProperty("Card", new Card(Secret), Visibility: LogPropertyVisibility.PiiSensitive);
+        switch (form)
+        {
+            case "mixed": result.Logger.Information(LogCategory.App, "{Card} {Count}", Card, 2); break;
+            case "object": result.Logger.Information(LogCategory.App, "{Card} {Count}", (object)Card, (object)2); break;
+            case "interpolated": result.Logger.InformationI(LogCategory.App, $"{Card} {2}"); break;
+            default:
+                result.Logger.LogCompact(KnownLogLevels.Information, LogCategory.App, "{Card}",
+                    new[] { new LogPropertyCompact("Card", Card) }, new Dictionary<string, object?> { ["k"] = 1 });
+                break;
+        }
+        await result.DisposeAsync();
+        var text = string.Concat(Directory.GetFiles(folder, "*", SearchOption.AllDirectories).Select(File.ReadAllText));
+        Directory.Delete(folder, recursive: true);
+
+        Assert.NotEmpty(text);
+        Assert.DoesNotContain(Secret, text);
+
+        Assert.DoesNotContain(Secret, Assert.Single(sink.Messages));
+        Assert.DoesNotContain(sink.Values, value => value is LogProperty);
+        Assert.Contains(sink.Properties, property => property.Name == "Card" && property.IsSilent);
     }
 }

@@ -28,8 +28,8 @@ this project adheres to [Semantic Versioning](https://semver.org/).
   printed it, although the documentation says they do not. On async routes, its
   `ToString` could also run on another thread, outside the caller's tenant. The
   entries under "Fixed" list each route. **Action if you use this tag:** upgrade,
-  then check stored text logs. Rebuild a .NET 8 application against 0.14.2. JSON
-  and OTLP output still carry the value, as documented.
+  then check stored text logs. JSON and OTLP output still
+  carry the value, as documented.
 
 ### Changed
 
@@ -87,11 +87,6 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Known limits
 
-- **A `LogProperty` passed as an `object` argument loses its tag.** In
-  `Information(category, "{A} {B}", (object)property, (object)1)`, Herald puts
-  the `LogProperty` inside a new property that has no tag. Its value can then
-  show in text output, and its `ToString` can run on another thread. Pass it in
-  `properties` instead.
 - **The exported JSON configuration holds a `WithFastEnrichment` value as plain
   text, without its visibility tag.** This includes a `PiiSensitive` value.
   Protect the output of `ExportConfigJson` as you protect the value.
@@ -102,13 +97,15 @@ this project adheres to [Semantic Versioning](https://semver.org/).
   route the whole line disappeared from the console and from files. The line now
   shows a notice in place of that value. A broken template or number format keeps
   its line too.
-- **A `LogProperty` passed on its own works on .NET 8.** A call such as
-  `Information(category, "{Card}", new LogProperty("Card", number))` treated the
-  whole property as the value. The line printed `{card}` or the text form of the
-  property, which shows the value also when it is tagged. The same calls on
-  .NET 9 and later were correct. This applies to `Log`, `Verbose`, `Debug`,
-  `Information`, `Warning` and `Error`. Rebuild your .NET 8 application to use the
-  corrected methods: the compiler picks the method, so a new DLL is not enough.
+- **A `LogProperty` in a typed call keeps its tag.** In
+  `Information(category, "{Card} {Count}", cardProperty, 5)`, Herald used the whole
+  property as the value. The text form of a property shows its value, so a tagged
+  value could appear in message text. On .NET 8 this also happened when every
+  argument was a `LogProperty`. `InformationI($"…")`, `LogCompact` and an argument cast to
+  `object` had the same defect. The property now keeps its own name, value and tag.
+  A call with such an argument builds full properties. Other calls do not change.
+  - `Information(category, $"{cardProperty}")` is not covered. C# builds that text
+    before Herald gets it. Use `InformationI` for an interpolated message.
 - **A `PiiSensitive` value no longer appears in message text.** The message
   renderer, the console output and the live log view leave it out, as they do
   for `Silent`. Structured output (JSON, OTLP) still carries the value.

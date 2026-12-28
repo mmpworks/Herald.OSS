@@ -667,7 +667,9 @@ public sealed partial class StructuredLogger : ILogger, IComponentMetadata, IInt
         // is read one time, so a hot reload cannot swap it between the check and
         // the use.
         var enricher = System.Threading.Volatile.Read(ref _fastEnricher);
-        if (enricher is not { HasTaggedStatic: true } && TryAcquireKernel(out var kernel))
+        if (enricher is not { HasTaggedStatic: true }
+            && !HasWrappedProperty(properties)
+            && TryAcquireKernel(out var kernel))
         {
             // IsEnabled above already applied the global dynamic floor; this
             // refines it with the per-category override map for the direct-
@@ -706,7 +708,16 @@ public sealed partial class StructuredLogger : ILogger, IComponentMetadata, IInt
         {
             inflated[i] = properties[i].ToLogProperty();
         }
-        Log(level, category, messageTemplate, inflated);
+        Log(level, category, messageTemplate, (IReadOnlyList<LogProperty>)inflated);
+    }
+
+    private static bool HasWrappedProperty(ReadOnlySpan<LogPropertyCompact> properties)
+    {
+        foreach (ref readonly var property in properties)
+        {
+            if (property.IsWrappedProperty) return true;
+        }
+        return false;
     }
 
     /// <summary>

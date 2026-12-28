@@ -451,9 +451,15 @@ public readonly struct LogPropertyCompact : IEquatable<LogPropertyCompact>
     /// </para>
     /// </summary>
     public Templating.LogProperty ToLogProperty() =>
-        CaptureMode == CaptureMode.Default
+        IsWrappedProperty ? (Templating.LogProperty)RefValue!
+        : CaptureMode == CaptureMode.Default
             ? new(Name, Value)
             : new(Name, Value, CaptureModeOrDefault);
+
+    // True when a caller passed a whole LogProperty as the value. This slot
+    // cannot hold its visibility tag, so such a call must use LogProperty slots.
+    internal bool IsWrappedProperty =>
+        Kind == LogPropertyKind.Boxed && RefValue is Templating.LogProperty;
 
     // Forward to ToLogProperty() so the packed CaptureMode axis is preserved.
     // Raw construction (new(Name, Value)) dropped CaptureMode for Destructure /
