@@ -19,11 +19,6 @@ this project adheres to [Semantic Versioning](https://semver.org/).
     a method that makes a typed call runs.
   - What to do: rebuild the assembly. For a library, use a build made against
     this version.
-  - Throws at run time: a trailing `dynamic` value that is `null` when the call
-    runs, with at least one other value before it. `dynamic v = null;
-    log.Information("{A} {B}", "a", v)` compiles with no warning and throws
-    `RuntimeBinderException`. Earlier versions logged `a {B}` and lost the
-    value. Write `(object?)v`; the call then logs both values.
   - Binds to a different overload with no error, on every C# version: a
     dictionary followed by an untyped `null` in the form with a category, such
     as `Information(LogCategory.App, "t", dictionary, null)`. Earlier versions
@@ -33,21 +28,41 @@ this project adheres to [Semantic Versioning](https://semver.org/).
     property, remove the `null` or write `arg1: dictionary` without it.
   - Compile errors. These call forms compiled before on at least one C#
     version:
-    1. An untyped `null` as a trailing value, such as
-       `Information("{A} {B}", "a", null)`. Earlier versions lost the value on
-       every C# version. Write `(string?)null`.
-    2. Explicit type arguments with a name passed by position, such as
+    1. Explicit type arguments with a name passed by position, such as
        `Information<string>("{A}", "a", "UserId")`. Write `name1: "UserId"`.
-    3. A 17th value that is a string, after 16 values. C# 13 and later used it
+    2. A 17th value that is a string, after 16 values. C# 13 and later used it
        as a property name. C# 12 already gave error CS0121 when the values
        before it were also strings. Log 16 values or fewer.
-    4. A method group converted to a delegate that lists the name parameters.
+    3. A method group converted to a delegate that lists the name parameters.
        Use a lambda.
-    5. A typed call with a trailing string inside an expression tree
+    4. A typed call with a trailing string inside an expression tree
        (`Expression<Action>`), compiled with C# 12. The error is CS0854, as on
        C# 13 and later. Use a delegate.
   - Not affected: other calls that pass typed values, and named arguments such
     as `name1: "UserId"`.
+
+### Added
+
+- **A `null` without a type is logged as a value.** `StructuredLogger` has one
+  more overload for each typed overload, with `object?` values. An untyped
+  `null` and a `dynamic` value that is null at run time bind to it.
+  `Information("{A} {B}", "a", null)` logs `a null`. Earlier versions logged
+  `a {B}` and lost the value. A null in another position gave a compile error
+  or a `RuntimeBinderException`.
+  - Size: 160 more public methods. `Herald.OSS.dll` grows by about 119 KB: from
+    2,162,176 to 2,281,472 bytes for net8.0, and from 2,218,496 to 2,337,792
+    bytes for net10.0.
+  - When the compiler selects it: on C# 13 and later, only when no other
+    overload applies. On C# 12, also when every value has the static type
+    `object`.
+  - Allocation: none for reference values. A value type is boxed. The call
+    `(1, null)` allocates 24 bytes.
+  - Interceptors: a call with a literal template is intercepted, as a typed
+    call is. A call with a `dynamic` argument is not, because its overload is
+    chosen at run time. A call with an explicit name is not.
+  - Not covered: one untyped `null` in the form with a category, such as
+    `Information(LogCategory.App, "{A}", null)`. That call binds to the
+    overload with `context`, as before. Write `arg1: null`.
 
 ### Fixed
 
@@ -66,11 +81,18 @@ this project adheres to [Semantic Versioning](https://semver.org/).
   parameters and are unchanged. Pinned by `TypedArgsCSharp12BindingTests`.
   Known gap: an untyped `default` or `new()` directly after the values
   converts to the guard, and that value is lost with no warning. For `default`
-  this is the earlier behaviour. For `new()` the earlier result was a compile
-  error. Write the type, such as `default(string)`.
+  after a typed value this is the earlier behaviour. For `new()` the earlier
+  result was a compile error. It was also a compile error for `(null, default)`,
+  `(default, default)` and `(null, new())`, which now lose the second value.
+  Write the type, such as `default(string)`.
 - **The interceptor no longer ignores a property name passed by position.** A
   call with an argument after the values now stays on the run-time path, which
   uses the name. A call with `name1:` already did.
+- **The interceptor names each value after its own parameter.** With named
+  arguments out of order, such as `arg2: city, arg1: user`, a template without
+  holes logged the two names swapped. A custom naming policy received `arg1`
+  instead of the argument text. A call with one `dynamic` value no longer gets
+  an interceptor.
 - **A `with` copy of `LogEvent` no longer answers `GetProperty` from the
   original properties.** `LogEvent` caches a property-name index on the first
   `GetProperty` or `HasProperty` call. The compiler-generated copy constructor
