@@ -48,10 +48,9 @@ public sealed record LogPropertyVisibility(string Value)
     /// <c>FastPathAsyncSink</c> and the <c>LogEventFactory</c> finalisation
     /// scan call <c>.ToString()</c> on the value on the producer thread. This
     /// applies to every non-null value: a lazy
-    /// <see cref="Func{T}"/> result and a value passed directly. The sink
-    /// receives a string, so no <c>ToString()</c> of the value runs on the
-    /// drain thread, where the ambient tenant is a different one. A null value
-    /// stays null. If <c>ToString()</c> throws, the value is fallback text and
+    /// <see cref="Func{T}"/> result and a value passed directly. The property
+    /// then holds a string, made while the caller's ambient state was in
+    /// effect. A null value stays null. If <c>ToString()</c> throws, the value is fallback text and
     /// the logging call does not fail. An event that the full queue drops has
     /// already paid for the <c>ToString()</c>. See the
     /// async-sink cross-tenant PII security posture
