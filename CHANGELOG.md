@@ -23,6 +23,13 @@ this project adheres to [Semantic Versioning](https://semver.org/).
   `{@Name}` or `LogPropertyCaptureMode.Destructure`. It does not cover
   `{Name}`, values in a `ForContext` or scope dictionary, or events injected
   through `Log(LogEvent)`.
+- **A value tagged `LogPropertyVisibility.PiiSensitive` now stays out of message
+  text.** In 0.14.1 and earlier, the console, text files and the live log view
+  printed it, although the documentation says they do not. On async routes, its
+  `ToString` could also run on another thread, outside the caller's tenant. The
+  entries under "Fixed" list each route. **Action if you use this tag:** upgrade,
+  then check stored text logs. JSON and OTLP output still carry the value, as
+  documented.
 
 ### Changed
 
