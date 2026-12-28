@@ -54,6 +54,11 @@ this project adheres to [Semantic Versioning](https://semver.org/).
   lazy value again on the thread that writes the event. The size check, the
   message text and the event now use the same result. An event without such a
   property allocates nothing more than before.
+- **An event passed to `Log(LogEvent)` is resolved on the calling thread.** This
+  applies to a pipeline built with `AllowExternalEventInjection()`. A lazy value
+  runs there, also for an event that a filter drops later, and a `PiiSensitive`
+  value becomes a string there. Your event is not changed. An event that needs
+  no such work reaches the pipeline as the same instance.
 - **The async sink no longer boxes numbers at the handoff.** `FastPathAsyncSink`
   (`WithFastAsyncSink`) boxed each number on the calling thread: 24 bytes for
   `int`, `long`, `double`, `bool`, `DateTime` and `TimeSpan`, and 32 bytes for

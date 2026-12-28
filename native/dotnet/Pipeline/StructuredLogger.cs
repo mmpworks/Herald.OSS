@@ -383,6 +383,15 @@ public sealed partial class StructuredLogger : ILogger, IComponentMetadata, IInt
     /// </para>
     ///
     /// <para>
+    /// <b>Property values.</b> With injection allowed, a lazy factory runs here
+    /// and a <see cref="LogPropertyVisibility.PiiSensitive"/> value becomes a
+    /// string here, on the calling thread. This happens before the filters, so it
+    /// happens for an event that a filter drops as well. Your event is not
+    /// changed: the pipeline gets a copy when a property needs this work, and the
+    /// same instance when none does. The message text is used as you built it.
+    /// </para>
+    ///
+    /// <para>
     /// The typed methods (<see cref="Information(LogCategory, string, IReadOnlyDictionary{string, object?}?, IReadOnlyList{LogProperty}?, string?, string?, int)"/>,
     /// Debug, etc.) build through the factory and never reach this port, so
     /// they are unaffected by the consent gate. Use them for normal logging.
@@ -413,7 +422,7 @@ public sealed partial class StructuredLogger : ILogger, IComponentMetadata, IInt
             return;
         }
 
-        _pipeline.Log(logEvent);
+        _pipeline.Log(WithResolvedProperties(logEvent));
     }
 
     // Explicit ILogger.Log(LogEvent) implementation. The interface member takes

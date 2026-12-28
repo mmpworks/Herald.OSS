@@ -31,6 +31,16 @@ public sealed partial class StructuredLogger
     // sees injection refusals on the same channel with a greppable source.
     private const string ExternalInjectionNoticeSource = "@herald.runtime.external-event-injection";
 
+    // No factory builds an injected event, so its properties are resolved at the
+    // injection entry. The same rule as the factories; no copy when none needs work.
+    // A null event goes on to the pipeline unchanged, as before.
+    private static LogEvent WithResolvedProperties(LogEvent logEvent)
+    {
+        var original = logEvent?.Properties;
+        var resolved = LogPropertyEagerResolver.ResolveToCopy(original);
+        return ReferenceEquals(resolved, original) ? logEvent! : logEvent! with { Properties = resolved! };
+    }
+
     /// <summary>
     /// Internal forward for a pre-built event that Herald itself routes into
     /// this logger (e.g. a Serilog <c>WriteTo.Logger</c> / <c>WriteTo.Map</c>
