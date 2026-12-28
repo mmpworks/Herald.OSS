@@ -45,16 +45,22 @@ public sealed record LogPropertyVisibility(string Value)
     /// boundary on async paths.
     ///
     /// <para>
-    /// <c>FastPathAsyncSink</c> and the <c>LogEventFactory</c> finalisation
-    /// scan call <c>.ToString()</c> on the value on the producer thread. This
-    /// applies to every non-null value: a lazy
-    /// <see cref="Func{T}"/> result and a value passed directly. The property
-    /// then holds a string, made while the caller's ambient state was in
-    /// effect. A null value stays null. If <c>ToString()</c> throws, the value is fallback text and
+    /// The event factories, <c>Log(LogEvent)</c> and <c>FastPathAsyncSink</c>
+    /// call <c>.ToString()</c> on the value on the producer thread. This applies
+    /// to a lazy <see cref="Func{T}"/> result, to a value passed directly, and
+    /// to a value that an enricher puts on the property. The property then holds
+    /// a string, made while the caller's ambient state was in effect. A string
+    /// stays the same instance, and a null value stays null. If <c>ToString()</c> throws, the value is fallback text and
     /// the logging call does not fail. An event that the full queue drops has
     /// already paid for the <c>ToString()</c>. See the
     /// async-sink cross-tenant PII security posture
     /// (0.10.2 CHANGELOG entry) for the full threat model.
+    /// </para>
+    ///
+    /// <para>
+    /// Limit: pass the property as a <see cref="LogProperty"/>. One that is cast
+    /// to <c>object</c> and passed as a message argument is put inside a new
+    /// property without this tag, so nothing on this page applies to it.
     /// </para>
     /// </summary>
     public static LogPropertyVisibility PiiSensitive { get; } = new("PiiSensitive");

@@ -165,6 +165,40 @@ public sealed class ChainHandoffResolutionTests
             new LogProperty("card", CallerText, Visibility: LogPropertyVisibility.PiiSensitive));
     }
 
+    // The standard factory resolves before the enrichers, the deferred one after.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void An_enricher_sees_resolved_values_on_the_standard_factory_only(bool deferred)
+    {
+        Tenant.Value = CallerTenant;
+        var card = new Probe();
+        Func<object?> factory = static () => 42;
+        var spy = new Spy();
+
+        Create("t", [new LogProperty("card", card, Visibility: LogPropertyVisibility.PiiSensitive),
+            LogProperty.Lazy("n", factory)], spy, deferred);
+
+        spy.Seen.Should().Equal(deferred ? [card, factory] : [CallerText, 42]);
+    }
+
+    // A known limit, not a wish: the outer property is untagged, so the tag of
+    // the LogProperty inside it has no effect.
+    [Fact]
+    public void A_LogProperty_passed_as_an_object_argument_loses_its_tag()
+    {
+        var sink = new RecordingLegacySink();
+        var pipeline = QuickLogBuilder.Create().WithBridge(sink).WithMinimumLevel("trace").BuildAndCommit();
+
+        pipeline.Logger.Information(LogCategory.App, "Paid with {A} {B}",
+            (object)new LogProperty("card", "4111", Visibility: LogPropertyVisibility.PiiSensitive), (object)1);
+
+        var outer = sink.Events.Single().Properties[0];
+        outer.Name.Should().Be("A");
+        outer.Visibility.Should().BeNull();
+        sink.Events.Single().Message.Should().Contain("4111");
+    }
+
     [Theory]
     [InlineData("Silent")]
     [InlineData(null)]
@@ -393,6 +427,14 @@ public sealed class ChainHandoffResolutionTests
     private sealed class Replacer(object? value) : ILogEnricher
     {
         public void Enrich(LogEventEnrichmentContext context) => context.UpsertProperty("card", value);
+    }
+
+    private sealed class Spy : ILogEnricher
+    {
+        public object?[] Seen { get; private set; } = [];
+
+        public void Enrich(LogEventEnrichmentContext context) =>
+            Seen = context.Properties.Select(static p => p.Value).ToArray();
     }
 
     private sealed class SerilogReplacer(object? value) : ILogEventEnricher

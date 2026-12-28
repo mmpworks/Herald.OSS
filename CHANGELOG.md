@@ -28,6 +28,19 @@ this project adheres to [Semantic Versioning](https://semver.org/).
   - Who is affected: a log query that reads `capture_mode` from JSON written
     behind `WithFastAsyncSink`. The query matches nothing and gives no error.
 
+- **An enricher now sees resolved values.** It gets a string for a
+  `PiiSensitive` value and the factory result for a lazy value. Before, it got
+  the original object and the factory. With `deferRendering: true` it still gets
+  the original object and the factory.
+
+### Known limits
+
+- **A `LogProperty` passed as an `object` argument loses its tag.** In
+  `Information(category, "{A} {B}", (object)property, (object)1)`, Herald puts
+  the `LogProperty` inside a new property that has no tag. Its value can then
+  show in text output, and its `ToString` can run on another thread. Pass it in
+  `properties` instead.
+
 ### Fixed
 
 - **A `PiiSensitive` value no longer appears in message text.** The message
@@ -55,8 +68,9 @@ this project adheres to [Semantic Versioning](https://semver.org/).
   on the calling thread, and a `PiiSensitive` value becomes a string there.
   Before, a pipeline with no enricher, no scope and no call context resolved a
   lazy value again on the thread that writes the event. The size check, the
-  message text and the event now use the same result. An event without such a
-  property allocates nothing more than before.
+  message text and the event now use the same result. An event with no lazy value
+  and no `PiiSensitive` object allocates nothing more than before; a
+  `PiiSensitive` string or null adds nothing.
 - **An event passed to `Log(LogEvent)` is resolved on the calling thread.** This
   applies to a pipeline built with `AllowExternalEventInjection()`. A lazy value
   runs there, also for an event that a filter drops later, and a `PiiSensitive`

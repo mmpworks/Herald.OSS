@@ -9,9 +9,10 @@ namespace MMP.Herald.Events;
 
 /// <summary>
 /// The one implementation of the rule that makes a property safe to hand to
-/// another thread. Three callers use it: <see cref="LogEventFactory"/>,
-/// <see cref="DeferredLogEventFactory"/>, and the envelope of the kernel async
-/// sink. It is a layer of the async-sink cross-tenant PII fix (0.10.2).
+/// another thread. Four callers use it: <see cref="LogEventFactory"/>,
+/// <see cref="DeferredLogEventFactory"/>, the <c>Log(LogEvent)</c> injection
+/// entry, and the envelope of the kernel async sink. It is a layer of the
+/// async-sink cross-tenant PII fix (0.10.2).
 ///
 /// <para>
 /// The caller runs it on the producer thread, before the event is queued or
