@@ -72,6 +72,22 @@ public sealed class NameResolverCacheTests
         ReferenceEquals(first, second).Should().BeFalse();
     }
 
+    [Theory]
+    [InlineData(1, 2)]
+    [InlineData(2, 1)]
+    [InlineData(1, 16)]
+    [InlineData(0, 1)]
+    public void Resolve_returns_one_name_per_value_when_the_value_count_changes(int first, int second)
+    {
+        const string template = "{A} {B}";
+        string[] Names(int count) => NameResolverCache.Resolve(
+            PascalCasePolicy.Instance, template, Enumerable.Repeat("value", count).ToArray());
+
+        Names(first).Should().HaveCount(first);
+        Names(second).Should().HaveCount(second);
+        Names(first).Should().BeSameAs(Names(first), "a changed count must not replace the cached entry");
+    }
+
     [Fact]
     public void Concurrent_first_resolve_on_same_template_returns_consistent_array()
     {

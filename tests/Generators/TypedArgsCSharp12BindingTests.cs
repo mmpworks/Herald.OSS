@@ -474,14 +474,80 @@ public sealed class TypedArgsCSharp12BindingTests
     [Fact]
     public void One_template_with_one_then_two_object_values_logs_both_events()
     {
-        // The run-time name cache has no arity in its key. An intercepted call
-        // does not use that cache.
+        // These two calls are intercepted and do not use the run-time name
+        // cache. The tests below cover the calls that use it.
         var sink = new CapturingBridge();
 
         RunIntercepted("object other = 1; log.Information(\"{X} {Y}\", other); log.Information(\"{X} {Y}\", other, other);",
             BuildLogger(sink, policy: null));
 
         sink.Captured.Select(e => e.Message).Should().Equal("1 {Y}", "1 1");
+    }
+
+    // Two calls that share one template and differ in the number of values.
+    // {0} is the template expression.
+    public static IEnumerable<object[]> CallsOfTwoArities() =>
+        from calls in new[]
+        {
+            ("{0}, \"one\"", "{0}, \"one\", \"two\""),
+            ("{0}, \"x\"", "{0}, \"x\", null"),
+            ("{0}, 1", "{0}, 1, null"),
+            ("{0}, \"x\"", "{0}, \"x\", late"),
+            ("LogCategory.App, {0}, \"x\"", "LogCategory.App, {0}, \"x\", null"),
+            ("{0}, \"x\"", "{0}, null, null"),
+            ("{0}, null", "{0}, null, null"),
+        }
+        from longFirst in new[] { false, true }
+        from template in new[] { "Hi {A}", "{X} {Y}" }
+        select new object[] { template, calls.Item1, calls.Item2, longFirst };
+
+    [Theory]
+    [MemberData(nameof(CallsOfTwoArities))]
+    public void One_template_with_two_value_counts_logs_both_events(
+        string template, string shortCall, string longCall, bool longFirst)
+    {
+        AssertOrderDoesNotChangeTheEvents(
+            Run, "\"" + template + "\"", shortCall, longCall, longFirst, policy: null);
+    }
+
+    // The routes that use the run-time name cache when the caller has interceptors.
+    [Theory]
+    [InlineData("dynamic value", "\"Hi {A}\"", "{0}, text", "{0}, text, null")]
+    [InlineData("template in a variable", "held", "{0}, \"x\"", "{0}, \"x\", \"extra\"")]
+    [InlineData("custom policy", "\"Hi {A}\"", "{0}, other", "{0}, other, other")]
+    public void One_template_with_two_value_counts_logs_both_events_with_interceptors_on(
+        string route, string template, string shortCall, string longCall)
+    {
+        var policy = route == "custom policy" ? new BracketPolicy() : null;
+
+        foreach (var longFirst in new[] { false, true })
+        {
+            AssertOrderDoesNotChangeTheEvents(
+                (body, logger) => RunIntercepted(body, logger),
+                template, shortCall, longCall, longFirst, policy);
+        }
+    }
+
+    // Each call must log the same event after the other call as it logs alone.
+    private static void AssertOrderDoesNotChangeTheEvents(
+        Action<string, StructuredLogger> run, string template,
+        string shortCall, string longCall, bool longFirst, BracketPolicy? policy)
+    {
+        List<(string Message, string Properties)> LoggedBy(params string[] calls)
+        {
+            MMP.Herald.Templating.NameResolverCache.Reset();
+            var sink = new CapturingBridge();
+            var statements = calls.Select(c => $"log.Information({c.Replace("{0}", template)});");
+            run("dynamic? late = null; dynamic text = \"x\"; object other = 1; "
+                + "var held = \"Hi {A}\"; " + string.Concat(statements), BuildLogger(sink, policy));
+            return sink.Captured
+                .Select(e => (e.Message, string.Join("; ", e.Properties.Select(p => $"{p.Name}={p.Value}"))))
+                .ToList();
+        }
+
+        var (first, second) = longFirst ? (longCall, shortCall) : (shortCall, longCall);
+
+        LoggedBy(first, second).Should().Equal(LoggedBy(first).Concat(LoggedBy(second)));
     }
 
     public static IEnumerable<object[]> FallbackBodies() =>
@@ -602,13 +668,17 @@ public sealed class TypedArgsCSharp12BindingTests
     private static LogEvent RunAgainstCapturingSink(
         string body, MMP.Herald.Templating.IPropertyNamingPolicy? policy = null)
     {
-        var compilation = Compile(body);
-        Errors(compilation).Should().BeEmpty($"`{body}` must compile at C# 12");
-
         var sink = new CapturingBridge();
-        Run(EmitCaller(compilation), BuildLogger(sink, policy));
+        Run(body, BuildLogger(sink, policy));
 
         return sink.Captured.Should().ContainSingle().Subject;
+    }
+
+    private static void Run(string body, StructuredLogger logger)
+    {
+        var compilation = Compile(body);
+        Errors(compilation).Should().BeEmpty($"`{body}` must compile at C# 12");
+        Run(EmitCaller(compilation), logger);
     }
 
     private static Type RunIntercepted(string body, StructuredLogger logger)

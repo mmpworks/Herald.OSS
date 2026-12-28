@@ -51,6 +51,24 @@ public sealed class TypedArgsGuardTests
             .Should().HaveCount(160, "each level, form and arity has its own fallback");
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void One_template_logs_one_value_and_two_values_in_any_order(bool twoFirst)
+    {
+        // The template is in a variable, so no interceptor replaces the calls
+        // and both read the run-time name cache.
+        var (log, sink) = BuildPipeline();
+        var template = "{X} {Y}";
+
+        if (twoFirst) log.Information(template, "one", "two");
+        log.Information(template, "one");
+        if (!twoFirst) log.Information(template, "one", "two");
+
+        var expected = new[] { "one {Y}", "one two" };
+        sink.Captured.Select(e => e.Message).Should().Equal(twoFirst ? expected.Reverse() : expected);
+    }
+
     private static IEnumerable<MethodInfo> GuardedOverloads()
     {
         var levels = new[] { "Verbose", "Debug", "Information", "Warning", "Error" };
