@@ -62,6 +62,13 @@ public sealed class DefaultLogPipelinePolicyFactory : ILogPipelinePolicyFactory
         _allowExternalEventInjection = allowExternalEventInjection;
     }
 
+    /// <summary>
+    /// Flight-recorder settings to carry into the policy, or <c>null</c> when
+    /// the recorder is off. A property, so the public constructor keeps its
+    /// binary signature.
+    /// </summary>
+    public FlightRecorderPolicy? FlightRecorderPolicy { get; init; }
+
     public LogPipelinePolicy Create() {
         return new LogPipelinePolicy(
             MinimumLevel: _minimumLevel,
@@ -71,6 +78,7 @@ public sealed class DefaultLogPipelinePolicyFactory : ILogPipelinePolicyFactory
             SamplingFilter: _samplingFilter,
             Filters: _filters,
             PostFilteringPolicy: _postFilteringPolicy,
+            FlightRecorderPolicy: FlightRecorderPolicy,
             HotReloadEnabled: _hotReloadEnabled,
             EventProcessors: _eventProcessors,
             Strategy: _strategy,

@@ -1,5 +1,9 @@
 # Flight recorder — net10 — 2026-05-14T23-10Z
 
+> **Withdrawn 2026-12-28.** This run timed events that the logger had
+> rejected. The recorder held nothing. Do not cite these numbers. Use
+> `docs/benchmarks/flight-recorder-net10-2026-12-28.md`.
+
 `FlightRecorderLogger` is a pipeline decorator that captures
 below-floor events in a ring buffer; on a trigger-level event
 (default: `error`) the buffer drains to the inner sinks before the

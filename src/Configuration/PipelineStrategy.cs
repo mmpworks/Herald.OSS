@@ -42,6 +42,9 @@ namespace MMP.Herald.Configuration;
 /// - FanOut is always last (it's the terminal fan-out to sinks). If omitted, it's appended.
 /// - Decorators not listed are skipped even if configured (e.g., omitting "async" disables async).
 /// - RenderingLogger should be inside the async boundary (after Async). Validation warns if not.
+/// - FlightRecorder is the exception to the previous rule: when a recorder is configured and the
+///   strategy omits the step, Herald places it directly before Filtering. A recorder that was
+///   requested and never installed loses the events it was asked to keep.
 /// - Each step appears at most once.
 /// </summary>
 public sealed class PipelineStrategy
@@ -103,6 +106,20 @@ public sealed class PipelineStrategy
             }
             return _steps;
         }
+    }
+
+    /// <summary>
+    /// Copy of this strategy with <paramref name="step"/> placed directly before
+    /// <paramref name="anchor"/>, or before FanOut when the anchor is absent.
+    /// The original is unchanged.
+    /// </summary>
+    internal PipelineStrategy WithStepBefore(PipelineStep step, PipelineStep anchor)
+    {
+        var copy = new PipelineStrategy();
+        copy._steps.AddRange(Steps);
+        var index = copy._steps.IndexOf(anchor);
+        copy._steps.Insert(index >= 0 ? index : copy._steps.Count - 1, step);
+        return copy;
     }
 
     // -- Presets --
