@@ -301,7 +301,7 @@ public sealed class TypedArgsCSharp12BindingTests
         var category = withCategory ? "LogCategory.App, " : string.Empty;
 
         RunAgainstCapturingSink($"dynamic? v = null; log.{level}({category}\"{{A}} {{B}}\", \"a\", v);")
-            .Properties.Select(p => p.Value).Should().Equal("a", null);
+            .Properties.Select(p => p.Value).Should().Equal(new object?[] { "a", null });
     }
 
     [Fact]
