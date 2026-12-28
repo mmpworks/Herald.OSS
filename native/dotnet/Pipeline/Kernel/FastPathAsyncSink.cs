@@ -437,9 +437,8 @@ public sealed class FastPathAsyncSink : ILogger, IKernelSink, IAsyncDisposable
         if (_disposed) return;
         _disposed = true;
 
-        // Drain first; if it times out, cancel and return. Awaiting the
-        // consumer here would wait on the stuck inner sink with no limit.
-        // The token source stays undisposed because the consumer still uses it.
+        // Drain first; if it times out, fall through to cancellation so
+        // the consumer task does not pin the instance forever.
         if (await DrainAsync(DefaultDrainTimeout, CancellationToken.None).ConfigureAwait(false))
         {
             _cts.Dispose();
@@ -447,5 +446,8 @@ public sealed class FastPathAsyncSink : ILogger, IKernelSink, IAsyncDisposable
         }
 
         _cts.Cancel();
+        // Return without awaiting the consumer: that would wait on the stuck
+        // inner sink with no limit. The token source stays undisposed because
+        // the consumer still uses it.
     }
 }
