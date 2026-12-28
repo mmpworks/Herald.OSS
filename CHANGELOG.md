@@ -19,6 +19,9 @@ this project adheres to [Semantic Versioning](https://semver.org/).
     a method that makes a typed call runs.
   - What to do: rebuild the assembly. For a library, use a build made against
     this version.
+  - For the release: this change breaks binary compatibility. It must ship
+    under a new package version, after 0.14.0. The project file still says
+    0.14.0.
   - Binds to a different overload with no error, on every C# version: a
     dictionary followed by an untyped `null` in the form with a category, such
     as `Information(LogCategory.App, "t", dictionary, null)`. Earlier versions
@@ -45,13 +48,15 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 
 - **A `null` without a type is logged as a value.** `StructuredLogger` has one
   more overload for each typed overload, with `object?` values. An untyped
-  `null` and a `dynamic` value that is null at run time bind to it.
+  `null` and a `dynamic` value that is null at run time bind to it, except
+  after a `LogCategory` in the calls listed under "Not covered".
   `Information("{A} {B}", "a", null)` logs `a null`. Earlier versions logged
   `a {B}` and lost the value. A null in another position gave a compile error
   or a `RuntimeBinderException`.
-  - Size: 160 more public methods. `Herald.OSS.dll` grows by about 119 KB: from
-    2,162,176 to 2,281,472 bytes for net8.0, and from 2,218,496 to 2,337,792
-    bytes for net10.0.
+  - Size: 160 more public methods. With every change in this section,
+    `Herald.OSS.dll` grows by 122,880 bytes: from 2,159,104 to 2,281,984 bytes
+    for net8.0, and from 2,215,424 to 2,338,304 bytes for net10.0. Both are
+    Release builds with `ContinuousIntegrationBuild=true`.
   - When the compiler selects it: on C# 13 and later, only when no other
     overload applies. On C# 12, also when every value has the static type
     `object`.
@@ -60,9 +65,21 @@ this project adheres to [Semantic Versioning](https://semver.org/).
   - Interceptors: a call with a literal template is intercepted, as a typed
     call is. A call with a `dynamic` argument is not, because its overload is
     chosen at run time. A call with an explicit name is not.
-  - Not covered: one untyped `null` in the form with a category, such as
-    `Information(LogCategory.App, "{A}", null)`. That call binds to the
-    overload with `context`, as before. Write `arg1: null`.
+  - Not covered: after a `LogCategory`, values that fit the parameters of the
+    overload with `context` and `properties`. That overload takes the call and
+    the event has no properties. There is no warning. The calls are:
+    1. One to four untyped `null` values, such as
+       `Information(LogCategory.App, "{A} {B}", null, null)`. Five or more are
+       logged.
+    2. Two untyped `null` values followed by one string, by two strings, or by
+       two strings and an `int`.
+    3. The same calls with a `dynamic` value that is null, or with an untyped
+       `default`, in place of a `null`. On .NET 9 and later, two untyped
+       `default` values can bind to the overload that takes `LogProperty`
+       values instead. The event then has two properties without a name.
+
+    These calls did the same in earlier versions. To log the values, name them
+    (`arg1: null, arg2: null`) or cast the first one (`(string?)null, null`).
 
 ### Fixed
 
@@ -85,6 +102,15 @@ this project adheres to [Semantic Versioning](https://semver.org/).
   result was a compile error. It was also a compile error for `(null, default)`,
   `(default, default)` and `(null, new())`, which now lose the second value.
   Write the type, such as `default(string)`.
+- **A template used with two different numbers of values no longer throws.**
+  `Information(template, "one")` followed by `Information(template, "one",
+  "two")` with the same template threw `IndexOutOfRangeException`. The cache of
+  property names had one entry per naming policy and template, and the second
+  call read the one name of the first call. The number of values is now part of
+  the key. A cached call still does one lookup and allocates nothing. Such a
+  template takes one of the 8,192 cache entries for each number of values.
+  `NameResolverCache.TryGetCached` has a new overload with the number of
+  values. The earlier overload stays and finds an entry of any number of values.
 - **The interceptor no longer ignores a property name passed by position.** A
   call with an argument after the values now stays on the run-time path, which
   uses the name. A call with `name1:` already did.
