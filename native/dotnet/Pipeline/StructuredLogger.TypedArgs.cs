@@ -14,6 +14,11 @@
 //   - C# 12 ignores that attribute. A NameParameterGuard parameter between
 //     the values and the name parameters gives C# 12 callers the correct
 //     overload. The generator adds it to every overload.
+//   - Each typed overload has an object fallback: the same method with
+//     `object?` values and priority -1. It takes a null that has no type,
+//     either a bare `null` or a `dynamic` value that is null at run time. On
+//     C# 12 a call whose values all have the static type `object` also binds
+//     to it. 160 typed overloads and 160 fallbacks come from the generator.
 //   - The arity → InlineArray-buffer mapping (1→Buffer1, 2→Buffer2,
 //     3-4→Buffer4, 5-8→Buffer8, 9-16→Buffer16) lives in one place rather
 //     than being repeated across 16 dispatchers.
