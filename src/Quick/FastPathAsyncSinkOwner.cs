@@ -69,7 +69,9 @@ internal sealed class FastPathAsyncSinkOwner(
     {
         var wrappers = logger.FastPathAsyncSinkSlot.Close();
         var droppedBefore = FastPathAsyncSinkDrainReport.TotalDropped(wrappers);
-        await Task.WhenAll(wrappers.Select(DrainAsync)).ConfigureAwait(false);
+        // DrainAsync, because DisposeAsync goes on waiting for a stuck sink
+        // after the time-out.
+        await Task.WhenAll(wrappers.Select(static w => w.DrainAsync().AsTask())).ConfigureAwait(false);
 
         // A drained wrapper rejects events. Send late ones straight to the
         // sinks, as a pipeline with no async sink does. After a timed-out drain
@@ -83,11 +85,4 @@ internal sealed class FastPathAsyncSinkOwner(
         // Counted after the bypass, because until then a wrapper drops events.
         return FastPathAsyncSinkDrainReport.Create(wrappers, droppedBefore);
     }
-
-    // The reload that retired a wrapper disposes it, and a second DisposeAsync
-    // returns before the drain ends. DrainAsync waits for the queue itself.
-    private Task DrainAsync(FastPathAsyncSink wrapper) =>
-        ReferenceEquals(wrapper, logger.FastPathAsyncSinkOrNull)
-            ? wrapper.DisposeAsync().AsTask()
-            : wrapper.DrainAsync().AsTask();
 }

@@ -446,8 +446,7 @@ public sealed class FastPathAsyncSink : ILogger, IKernelSink, IAsyncDisposable
         }
 
         _cts.Cancel();
-        // Return without awaiting the consumer: that would wait on the stuck
-        // inner sink with no limit. The token source stays undisposed because
-        // the consumer still uses it.
+        try { await _consumer.ConfigureAwait(false); } catch { }
+        _cts.Dispose();
     }
 }
