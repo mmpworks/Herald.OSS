@@ -2,6 +2,7 @@
 
 using System;
 using System.Linq;
+using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using FluentAssertions;
@@ -115,8 +116,40 @@ public sealed class NameResolverCacheTests
         only.Should().BeSameAs(wide);
 
         var narrow = NameResolverCache.Resolve(PascalCasePolicy.Instance, template, new[] { "a" });
-        Find(out var fewest).Should().BeTrue();
-        fewest.Should().BeSameAs(narrow);
+        narrow.Should().HaveCount(1);
+        Find(out var widest).Should().BeTrue();
+        widest.Should().BeSameAs(wide, "a caller that reads one name per value must not get a shorter array");
+    }
+
+    [Fact]
+    public void TryGetCached_without_a_value_count_keeps_the_longer_array_for_an_older_caller()
+    {
+        const string template = "{A} {B}";
+        NameResolverCache.Resolve(PascalCasePolicy.Instance, template, new[] { "a", "b" });
+        NameResolverCache.Resolve(PascalCasePolicy.Instance, template, new[] { "a" });
+
+        NameResolverCache.TryGetCached(PascalCasePolicy.Instance, template, out var names).Should().BeTrue();
+
+        names.Should().Equal("A", "B");
+    }
+
+    [Fact]
+    public void Reset_also_resets_the_widest_value_count()
+    {
+        // Read by reflection: the field only sets how far the lookup without a
+        // value count searches, so no result shows it.
+        var widest = typeof(NameResolverCache).GetField(
+            "_widestArity", BindingFlags.NonPublic | BindingFlags.Static)!;
+        NameResolverCache.Resolve(
+            PascalCasePolicy.Instance, "wide", Enumerable.Repeat("value", 20).ToArray());
+        widest.GetValue(null).Should().Be(20);
+
+        NameResolverCache.Reset();
+
+        widest.GetValue(null).Should().Be(0);
+        NameResolverCache.Resolve(PascalCasePolicy.Instance, "{A}", new[] { "a" });
+        NameResolverCache.TryGetCached(PascalCasePolicy.Instance, "{A}", out var names).Should().BeTrue();
+        names.Should().Equal("A");
     }
 
     [Fact]
