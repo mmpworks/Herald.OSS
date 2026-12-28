@@ -79,6 +79,45 @@ public sealed class PiiSensitiveRenderingTests
             .Should().Contain(Rendered).And.Contain(Secret);
     }
 
+    // ── The {Properties} token of an output template ─────────────────────
+
+    // Position 0, 1 and 2 pin that no separator is left behind.
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void Properties_token_leaves_out_a_PiiSensitive_value(int position)
+    {
+        PropertiesText(LogPropertyVisibility.PiiSensitive, position).Should().Be("[a=1, b=2]");
+    }
+
+    [Fact]
+    public void Properties_token_is_empty_when_every_value_is_PiiSensitive()
+    {
+        var properties = new[] { new LogProperty("card", Secret, Visibility: LogPropertyVisibility.PiiSensitive) };
+
+        PropertiesText(properties).Should().Be("[]");
+    }
+
+    // This token shows a Silent value. That is today's behaviour, kept as it is.
+    [Fact]
+    public void Properties_token_still_shows_a_Silent_value()
+    {
+        PropertiesText(LogPropertyVisibility.Silent, 1).Should().Be("[a=1, card=" + Secret + ", b=2]");
+    }
+
+    private static string PropertiesText(LogPropertyVisibility visibility, int position)
+    {
+        var properties = new List<LogProperty> { new("a", 1), new("b", 2) };
+        properties.Insert(position, new LogProperty("card", Secret, Visibility: visibility));
+        return PropertiesText(properties);
+    }
+
+    private static string PropertiesText(IReadOnlyList<LogProperty> properties) =>
+        new OutputTemplateFormatter(LogLevelRegistry.CreateDefault(), "[{Properties}]").Format(new LogEvent(
+            DateTimeOffset.UnixEpoch, KnownLogLevels.Information, LogCategory.App,
+            "t", "t", properties, LogEvent.EmptyContext));
+
     // ── A hole that changes the capture mode or the format ───────────────
 
     // The renderer adds a second property for such a hole. That copy is the one
