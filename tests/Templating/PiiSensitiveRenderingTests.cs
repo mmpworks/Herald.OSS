@@ -92,6 +92,10 @@ public sealed class PiiSensitiveRenderingTests
         var caller = Environment.CurrentManagedThreadId;
         var console = new CapturingWriter();
         using var live = new LiveLogCapture();
+        // A capture also records what filters reject anywhere in the process, and
+        // GetRecent returns the last 200 entries, so parallel tests could push this
+        // event out. Dispose ends that subscription; Log still records.
+        live.Dispose();
         var structured = new LiveAndStructuredSink(live);
         var builder = QuickLogBuilder.Create()
             .WithConsoleSink(console)
