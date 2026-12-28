@@ -31,8 +31,10 @@ public sealed class FlightRecorderLogger : ILogger, MMP.Herald.Pipeline.ICompone
     private readonly LogLevel _minimumLevel;
     private readonly LogLevel _triggerLevel;
     private readonly int _bufferSize;
-    private readonly object _sync = new();
-    private readonly LinkedList<LogEvent> _buffer = new();
+
+    // Fixed slots, reserved once. A pipeline with a level gate shares the
+    // gate's ring with the kernel route, so one trigger replays both.
+    private readonly FlightRecorderRing _ring;
 
     // Set by the pipeline factory. Null for a recorder built by hand, which
     // shows events at or above _minimumLevel and holds everything below it.
@@ -45,7 +47,7 @@ public sealed class FlightRecorderLogger : ILogger, MMP.Herald.Pipeline.ICompone
         LogLevel triggerLevel,
         int bufferSize,
         Pipeline.FlightRecorderLevelGate? levelGate)
-        : this(inner, levelRegistry, minimumLevel, triggerLevel, bufferSize)
+        : this(inner, levelRegistry, minimumLevel, triggerLevel, bufferSize, levelGate?.Ring)
     {
         _levelGate = levelGate;
     }
@@ -56,6 +58,17 @@ public sealed class FlightRecorderLogger : ILogger, MMP.Herald.Pipeline.ICompone
         LogLevel minimumLevel,
         LogLevel triggerLevel,
         int bufferSize = 200)
+        : this(inner, levelRegistry, minimumLevel, triggerLevel, bufferSize, sharedRing: null)
+    {
+    }
+
+    private FlightRecorderLogger(
+        ILogger inner,
+        ILogLevelRegistry levelRegistry,
+        LogLevel minimumLevel,
+        LogLevel triggerLevel,
+        int bufferSize,
+        FlightRecorderRing? sharedRing)
     {
         _inner = inner ?? throw new ArgumentNullException(nameof(inner));
         _levelRegistry = levelRegistry ?? throw new ArgumentNullException(nameof(levelRegistry));
@@ -66,6 +79,8 @@ public sealed class FlightRecorderLogger : ILogger, MMP.Herald.Pipeline.ICompone
             throw new ArgumentOutOfRangeException(nameof(bufferSize), "Buffer size must be positive.");
 
         _bufferSize = bufferSize;
+        _ring = sharedRing ?? new FlightRecorderRing(bufferSize);
+        _ring.SendEventsTo(inner);
     }
 
     public void Log(LogEvent logEvent)
@@ -78,7 +93,8 @@ public sealed class FlightRecorderLogger : ILogger, MMP.Herald.Pipeline.ICompone
 
         if (isTrigger)
         {
-            FlushBufferThenForward(logEvent);
+            _ring.Replay();
+            _inner.Log(logEvent);
             return;
         }
 
@@ -92,40 +108,7 @@ public sealed class FlightRecorderLogger : ILogger, MMP.Herald.Pipeline.ICompone
         if (_levelGate is not null && !_levelGate.Holds(logEvent)) return;
 
         // Below minimum - buffer it instead of discarding
-        BufferEvent(logEvent);
-    }
-
-    private void BufferEvent(LogEvent logEvent)
-    {
-        lock (_sync)
-        {
-            _buffer.AddLast(logEvent);
-
-            while (_buffer.Count > _bufferSize)
-            {
-                _buffer.RemoveFirst();
-            }
-        }
-    }
-
-    private void FlushBufferThenForward(LogEvent triggerEvent)
-    {
-        List<LogEvent> snapshot;
-
-        lock (_sync)
-        {
-            snapshot = new List<LogEvent>(_buffer);
-            _buffer.Clear();
-        }
-
-        // Replay buffered events in chronological order
-        foreach (var buffered in snapshot)
-        {
-            _inner.Log(buffered);
-        }
-
-        // Then the trigger event itself
-        _inner.Log(triggerEvent);
+        _ring.Hold(logEvent);
     }
 
     // -- IComponentMetadata (single source of truth) --

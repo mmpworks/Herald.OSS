@@ -12,6 +12,7 @@ namespace MMP.Herald.Templating;
 /// signal handlers, JSON serializers, and structured queries - but are not
 /// rendered into the human-readable message text. They appear in structured
 /// output (JSON, context metadata) but not in console or plain text messages.
+/// The {Properties} token of an output template does show them.
 ///
 /// This solves the "structured data without message pollution" problem:
 /// attach searchable metadata to events without cluttering the message.
@@ -40,22 +41,29 @@ public sealed record LogPropertyVisibility(string Value)
 
     /// <summary>
     /// Property carries PII (personally-identifiable information) or other
-    /// sensitive data. Treated as <see cref="Silent"/> for rendering but
-    /// also forces eager resolution to a string at the producer-thread
-    /// boundary on async paths.
+    /// sensitive data. Treated as <see cref="Silent"/> for message text, and
+    /// also left out of the {Properties} token of an output template. Structured
+    /// output still carries the value. The value becomes a string on the
+    /// producer thread, before an async path queues the event.
     ///
     /// <para>
-    /// On the async-sink path (<c>FastPathAsyncSink</c> and the
-    /// <c>LogEventFactory</c> finalisation scan), any property whose
-    /// <see cref="LogProperty.Value"/> is a <see cref="Func{T}"/> AND
-    /// whose <see cref="LogProperty.Visibility"/> is
-    /// <see cref="PiiSensitive"/> resolves via <c>.ToString()</c> on the
-    /// producer thread — closing the transitive-<c>ToString()</c>-at-
-    /// drain-thread cross-tenant vector. A regular reference value
-    /// passed to a PII-tagged property is copied as-is; only Func
-    /// factories trigger the force-to-string materialisation. See the
+    /// The event factories, <c>Log(LogEvent)</c>, <c>PipelineBridge.Log</c> to a
+    /// Herald logger, and <c>FastPathAsyncSink</c> call <c>.ToString()</c> on the
+    /// value on the producer thread. This applies to a lazy
+    /// <see cref="Func{T}"/> result, to a value passed directly, and to a value
+    /// that an enricher puts on the property. The property then holds a string,
+    /// made while the caller's ambient state was in effect. A string stays the
+    /// same instance, and a null value stays null. If <c>ToString()</c> throws,
+    /// the value is fallback text and the logging call does not fail. An event that the full queue drops has
+    /// already paid for the <c>ToString()</c>. See the
     /// async-sink cross-tenant PII security posture
     /// (0.10.2 CHANGELOG entry) for the full threat model.
+    /// </para>
+    ///
+    /// <para>
+    /// Limit: pass the property as a <see cref="LogProperty"/>. One that is cast
+    /// to <c>object</c> and passed as a message argument is put inside a new
+    /// property without this tag, so nothing on this page applies to it.
     /// </para>
     /// </summary>
     public static LogPropertyVisibility PiiSensitive { get; } = new("PiiSensitive");

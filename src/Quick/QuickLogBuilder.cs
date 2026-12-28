@@ -1,5 +1,6 @@
 ﻿#nullable enable
 
+using MMP.Herald.Events;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -933,6 +934,9 @@ public sealed partial class QuickLogBuilder
     {
         if (_fastEnrichmentProperties is not { Count: > 0 } props) return null;
         var entries = new List<JsonFastPathEnrichmentEntry>(props.Count);
+        // A reload reads this text back, so the rules must run before it is written.
+        var rules = MMP.Herald.Pipeline.Kernel.FastPathDestructurer.For(
+            new MMP.Herald.Templating.DestructuringPolicyRegistry(_destructuringPolicies));
         foreach (var p in props)
         {
             // Only string-valued static properties survive into JSON. The
@@ -942,7 +946,9 @@ public sealed partial class QuickLogBuilder
             // path which can route through the EnricherJsonRegistry.
             entries.Add(new JsonFastPathEnrichmentEntry(
                 Name: p.Name,
-                Value: p.ResolvedValue?.ToString() ?? string.Empty));
+                Value: (rules is null ? p : rules.Project(string.Empty, p with { CaptureMode = MMP.Herald.Templating.LogPropertyCaptureMode.Destructure })).ResolvedValue is { } value
+                    ? MMP.Herald.Events.ValueText.Of(p.Name, value)
+                    : string.Empty));
         }
         return new JsonFastPathEnrichmentConfig(entries);
     }

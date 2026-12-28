@@ -389,6 +389,15 @@ public sealed partial class StructuredLogger : ILogger, IComponentMetadata, IInt
     /// </para>
     ///
     /// <para>
+    /// <b>Property values.</b> With injection allowed, a lazy factory runs here
+    /// and a <see cref="LogPropertyVisibility.PiiSensitive"/> value becomes a
+    /// string here, on the calling thread. This happens before the filters, so it
+    /// happens for an event that a filter drops as well. Your event is not
+    /// changed: the pipeline gets a copy when a property needs this work, and the
+    /// same instance when none does. The message text is used as you built it.
+    /// </para>
+    ///
+    /// <para>
     /// The typed methods (<see cref="Information(LogCategory, string, IReadOnlyDictionary{string, object?}?, IReadOnlyList{LogProperty}?, string?, string?, int)"/>,
     /// Debug, etc.) build through the factory and never reach this port, so
     /// they are unaffected by the consent gate. Use them for normal logging.
@@ -419,7 +428,7 @@ public sealed partial class StructuredLogger : ILogger, IComponentMetadata, IInt
             return;
         }
 
-        _pipeline.Log(logEvent);
+        _pipeline.Log(WithResolvedProperties(logEvent));
     }
 
     // Explicit ILogger.Log(LogEvent) implementation. The interface member takes
@@ -485,7 +494,7 @@ public sealed partial class StructuredLogger : ILogger, IComponentMetadata, IInt
             LogProperty[]? redactorRental = null;
             try
             {
-                var transformedSpan = ApplyKernelTransforms(properties, out redactorRental);
+                var transformedSpan = ApplyKernelTransforms(messageTemplate, properties, out redactorRental);
                 var buffer = new LogEventBuffer(
                     timeUtc: _dateTimeProvider!.GetUtcNow(),
                     level: level,
@@ -572,6 +581,56 @@ public sealed partial class StructuredLogger : ILogger, IComponentMetadata, IInt
         if (!IsVerboseAcceptable) return;
         Log(KnownLogLevels.Verbose, category, messageTemplate, properties);
     }
+#else
+    // .NET 8 callers cannot use a params span. Without these overloads a call such
+    // as Information(category, "{card}", new LogProperty(...)) binds to the typed
+    // overload. The whole property then becomes the value and loses its visibility
+    // tag, and its text form shows the value.
+
+    /// <summary>Log with properties, for a .NET 8 caller.</summary>
+    [OverloadResolutionPriority(17)]
+    public void Log(LogLevel level, LogCategory category, string messageTemplate, params LogProperty[]? properties) =>
+        Log(level, category, messageTemplate, (IReadOnlyList<LogProperty>?)properties);
+
+    /// <summary>Information with properties, for a .NET 8 caller.</summary>
+    [OverloadResolutionPriority(17)]
+    public void Information(LogCategory category, string messageTemplate, params LogProperty[]? properties)
+    {
+        if (!IsInformationAcceptable) return;
+        Log(KnownLogLevels.Information, category, messageTemplate, (IReadOnlyList<LogProperty>?)properties);
+    }
+
+    /// <summary>Debug with properties, for a .NET 8 caller.</summary>
+    [OverloadResolutionPriority(17)]
+    public void Debug(LogCategory category, string messageTemplate, params LogProperty[]? properties)
+    {
+        if (!IsDebugAcceptable) return;
+        Log(KnownLogLevels.Debug, category, messageTemplate, (IReadOnlyList<LogProperty>?)properties);
+    }
+
+    /// <summary>Warning with properties, for a .NET 8 caller.</summary>
+    [OverloadResolutionPriority(17)]
+    public void Warning(LogCategory category, string messageTemplate, params LogProperty[]? properties)
+    {
+        if (!IsWarningAcceptable) return;
+        Log(KnownLogLevels.Warning, category, messageTemplate, (IReadOnlyList<LogProperty>?)properties);
+    }
+
+    /// <summary>Error with properties, for a .NET 8 caller.</summary>
+    [OverloadResolutionPriority(17)]
+    public void Error(LogCategory category, string messageTemplate, params LogProperty[]? properties)
+    {
+        if (!IsErrorAcceptable) return;
+        Log(KnownLogLevels.Error, category, messageTemplate, (IReadOnlyList<LogProperty>?)properties);
+    }
+
+    /// <summary>Verbose with properties, for a .NET 8 caller.</summary>
+    [OverloadResolutionPriority(17)]
+    public void Verbose(LogCategory category, string messageTemplate, params LogProperty[]? properties)
+    {
+        if (!IsVerboseAcceptable) return;
+        Log(KnownLogLevels.Verbose, category, messageTemplate, (IReadOnlyList<LogProperty>?)properties);
+    }
 #endif
 
     // -------------------------------------------------------------------------
@@ -591,7 +650,8 @@ public sealed partial class StructuredLogger : ILogger, IComponentMetadata, IInt
     /// <summary>
     /// Log with a span of compact-struct properties. The kernel fast path
     /// dispatches the span directly; the chain path inflates to a
-    /// LogProperty[] at the boundary (the chain needs the legacy type).
+    /// LogProperty[] at the boundary (the chain needs the legacy type). A
+    /// logger with a tagged fast-enrichment property inflates as well.
     /// </summary>
     public void LogCompact(
         LogLevel level,
@@ -601,7 +661,15 @@ public sealed partial class StructuredLogger : ILogger, IComponentMetadata, IInt
     {
         if (!IsEnabled(level)) return;
 
-        if (TryAcquireKernel(out var kernel))
+        // A compact slot has no field for a visibility tag. When a static
+        // enrichment property has one, this call takes the LogProperty path
+        // below, which reaches the same kernel with the tag intact. The enricher
+        // is read one time, so a hot reload cannot swap it between the check and
+        // the use.
+        var enricher = System.Threading.Volatile.Read(ref _fastEnricher);
+        if (enricher is not { HasTaggedStatic: true }
+            && !HasWrappedProperty(properties)
+            && TryAcquireKernel(out var kernel))
         {
             // IsEnabled above already applied the global dynamic floor; this
             // refines it with the per-category override map for the direct-
@@ -611,7 +679,7 @@ public sealed partial class StructuredLogger : ILogger, IComponentMetadata, IInt
             LogPropertyCompact[]? redactorRental = null;
             try
             {
-                var transformedSpan = ApplyKernelTransforms(properties, out redactorRental);
+                var transformedSpan = ApplyKernelTransforms(messageTemplate, properties, enricher, out redactorRental);
                 var buffer = new LogEventBuffer(
                     timeUtc: _dateTimeProvider!.GetUtcNow(),
                     level: level,
@@ -640,7 +708,16 @@ public sealed partial class StructuredLogger : ILogger, IComponentMetadata, IInt
         {
             inflated[i] = properties[i].ToLogProperty();
         }
-        Log(level, category, messageTemplate, inflated);
+        Log(level, category, messageTemplate, (IReadOnlyList<LogProperty>)inflated);
+    }
+
+    private static bool HasWrappedProperty(ReadOnlySpan<LogPropertyCompact> properties)
+    {
+        foreach (ref readonly var property in properties)
+        {
+            if (property.IsWrappedProperty) return true;
+        }
+        return false;
     }
 
     /// <summary>
@@ -1098,7 +1175,7 @@ public sealed partial class StructuredLogger : ILogger, IComponentMetadata, IInt
             level,
             category,
             messageTemplate,
-            ApplyChainTransforms(properties),
+            ApplyChainTransforms(messageTemplate, properties),
             _defaultContext,
             context,
             eventId);
@@ -1168,7 +1245,7 @@ public sealed partial class StructuredLogger : ILogger, IComponentMetadata, IInt
         LogProperty[]? redactorRental = null;
         try
         {
-            var transformedSpan = ApplyKernelTransforms(propSpan, out redactorRental);
+            var transformedSpan = ApplyKernelTransforms(messageTemplate, propSpan, out redactorRental);
 
             var buffer = new LogEventBuffer(
                 timeUtc: _dateTimeProvider!.GetUtcNow(),
@@ -1204,9 +1281,11 @@ public sealed partial class StructuredLogger : ILogger, IComponentMetadata, IInt
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private ReadOnlySpan<LogProperty> ApplyKernelTransforms(
+        string messageTemplate,
         ReadOnlySpan<LogProperty> input,
         out LogProperty[]? redactorRental)
     {
+        if (_destructurer is not null) input = _destructurer.Apply(messageTemplate, input);
         var redactor = System.Threading.Volatile.Read(ref _fastRedactor);
         ReadOnlySpan<LogProperty> span;
         if (redactor is null)
@@ -1220,7 +1299,10 @@ public sealed partial class StructuredLogger : ILogger, IComponentMetadata, IInt
         }
 
         var enricher = System.Threading.Volatile.Read(ref _fastEnricher);
-        return enricher is null ? span : enricher.Apply(span);
+        if (enricher is null) return span;
+        var ownCount = span.Length;
+        span = enricher.Apply(span);
+        return _destructurer is null ? span : _destructurer.Apply(messageTemplate, span, ownCount);
     }
 
     /// <summary>
@@ -1228,9 +1310,12 @@ public sealed partial class StructuredLogger : ILogger, IComponentMetadata, IInt
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private ReadOnlySpan<LogPropertyCompact> ApplyKernelTransforms(
+        string messageTemplate,
         ReadOnlySpan<LogPropertyCompact> input,
+        FastPathEnricher? enricher,
         out LogPropertyCompact[]? redactorRental)
     {
+        if (_destructurer is not null) input = _destructurer.Apply(messageTemplate, input);
         var redactor = System.Threading.Volatile.Read(ref _fastRedactor);
         ReadOnlySpan<LogPropertyCompact> span;
         if (redactor is null)
@@ -1243,8 +1328,10 @@ public sealed partial class StructuredLogger : ILogger, IComponentMetadata, IInt
             span = redactor.ApplyWithRental(input, out redactorRental, out _);
         }
 
-        var enricher = System.Threading.Volatile.Read(ref _fastEnricher);
-        return enricher is null ? span : enricher.Apply(span);
+        if (enricher is null) return span;
+        var ownCount = span.Length;
+        span = enricher.Apply(span);
+        return _destructurer is null ? span : _destructurer.Apply(messageTemplate, span, ownCount);
     }
 
     /// <summary>
@@ -1324,6 +1411,12 @@ public sealed partial class StructuredLogger : ILogger, IComponentMetadata, IInt
     // ForContext child, otherwise null (this logger owns its own).
     private StructuredLogger? _companionOwner;
 
+    // Set once by the pipeline factory, before anyone can log. Null when no
+    // destructuring rule is configured.
+    private FastPathDestructurer? _destructurer;
+
+    internal void UseDestructuringRules(FastPathDestructurer? destructurer) => _destructurer = destructurer;
+
     private LogLevel? _entryLevel;
 
     /// <summary>
@@ -1335,6 +1428,9 @@ public sealed partial class StructuredLogger : ILogger, IComponentMetadata, IInt
         _recorderGate = gate;
         _entryLevel = entryLevel;
     }
+
+    /// <summary>Keep the recorder in front of a kernel built after this pipeline was.</summary>
+    internal LogKernel WithRecorder(LogKernel kernel) => _recorderGate?.Wrap(kernel) ?? kernel;
 
     internal LogLevel? RecorderEntryLevelOrNull => _recorderGate?.CaptureFloor;
 
@@ -1352,12 +1448,13 @@ public sealed partial class StructuredLogger : ILogger, IComponentMetadata, IInt
     // The kernel applies fast redaction and enrichment to its property span.
     // Events that take the decorator chain need the same treatment, or a rule
     // set installed with WithFastRedaction silently does nothing for them.
-    private IReadOnlyList<LogProperty>? ApplyChainTransforms(IReadOnlyList<LogProperty>? properties)
+    private IReadOnlyList<LogProperty>? ApplyChainTransforms(
+        string messageTemplate, IReadOnlyList<LogProperty>? properties)
     {
         var owner = _companionOwner ?? this;
         var redactor = System.Threading.Volatile.Read(ref owner._fastRedactor);
         var enricher = System.Threading.Volatile.Read(ref owner._fastEnricher);
-        if (redactor is null && enricher is null) return properties;
+        if (redactor is null && enricher is null && _destructurer is null) return properties;
 
         ReadOnlySpan<LogProperty> span = properties switch
         {
@@ -1365,8 +1462,14 @@ public sealed partial class StructuredLogger : ILogger, IComponentMetadata, IInt
             LogProperty[] array => array,
             _ => CopyPropertiesToSpan(properties),
         };
+        if (_destructurer is not null) span = _destructurer.Apply(messageTemplate, span);
         if (redactor is not null) span = redactor.Apply(span);
-        if (enricher is not null) span = enricher.Apply(span);
+        if (enricher is not null)
+        {
+            var ownCount = span.Length;
+            span = enricher.Apply(span);
+            if (_destructurer is not null) span = _destructurer.Apply(messageTemplate, span, ownCount);
+        }
         return span.ToArray();
     }
 
@@ -1386,7 +1489,7 @@ public sealed partial class StructuredLogger : ILogger, IComponentMetadata, IInt
     /// <summary>The slot that installs, retires and drains the fast-path async sink.</summary>
     internal FastPathAsyncSinkSlot FastPathAsyncSinkSlot =>
         System.Threading.LazyInitializer.EnsureInitialized(
-            ref _fastAsyncSinkSlot, () => new FastPathAsyncSinkSlot(_kernelHolder));
+            ref _fastAsyncSinkSlot, () => new FastPathAsyncSinkSlot(_kernelHolder, WithRecorder));
 
     /// <summary>Read the active fast-path async sink wrapper. Volatile-read.</summary>
     internal FastPathAsyncSink? FastPathAsyncSinkOrNull =>
@@ -1424,7 +1527,9 @@ public sealed partial class StructuredLogger : ILogger, IComponentMetadata, IInt
     private bool ShouldDropForSampler()
     {
         var sampler = System.Threading.Volatile.Read(ref _fastSampler);
-        return sampler is not null && !sampler.ShouldEmit();
+        // A sampler ahead of the recorder would discard held lines and errors,
+        // and a discarded error never triggers the replay.
+        return sampler is not null && _recorderGate is null && !sampler.ShouldEmit();
     }
 
     /// <summary>
@@ -1615,6 +1720,7 @@ public sealed partial class StructuredLogger : ILogger, IComponentMetadata, IInt
             _runtimeMessages)
         {
             _companionOwner = _companionOwner ?? this,
+            _destructurer = _destructurer,
             _fastRedactor = FastPathRedactorOrNull,
             _fastEnricher = FastPathEnricherOrNull,
         };

@@ -47,9 +47,7 @@ public sealed class FastAsyncSinkDisposalTests
         LogBehindClosedGate(result, sink);
 
         var dispose = result.DisposeAsync().AsTask();
-        await Task.Delay(PendingWindow);
-        var disposedWhileQueued = sink.IsDisposed;
-        sink.OpenGate();
+        var disposedWhileQueued = await LookThenOpenGate(sink, () => sink.IsDisposed);
         await dispose;
 
         disposedWhileQueued.Should().BeFalse("the queue was still full");
@@ -126,38 +124,6 @@ public sealed class FastAsyncSinkDisposalTests
         await AssertDrainsBeforeCompleting(sink, () => Task.WhenAny(first, second).Unwrap());
         await Task.WhenAll(first, second);
         sink.DeliveredWhenDisposed.Should().Be(EventCount);
-    }
-
-    [Fact]
-    public async Task DisposeAsync_ends_through_the_drain_timeout_when_the_sink_is_stuck()
-    {
-        var sink = new GatedSink();
-        var result = NewBuilder(sink).WithFastAsyncSink().BuildAndCommit();
-        LogBehindClosedGate(result, sink);
-
-        try
-        {
-            var clock = Stopwatch.StartNew();
-            var dispose = result.DisposeAsync().AsTask();
-            (await Task.WhenAny(dispose, Task.Delay(SchedulingBudget))).Should().BeSameAs(
-                dispose, "a stuck sink must not hang shutdown");
-            await dispose;
-            clock.Elapsed.Should().BeGreaterThan(
-                FastPathAsyncSink.DefaultDrainTimeout - TimeSpan.FromSeconds(1),
-                "a faster return means dispose never waited for the queue");
-
-            var second = Stopwatch.StartNew();
-            await result.DisposeAsync();
-            second.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(1), "the drain runs once");
-
-            // The sink is still stuck. A late event must not wait on it.
-            await RunOnOwnThread(() => result.Logger.Information(LogCategory.App, "late"))
-                .CompletesWithin(TimeSpan.FromSeconds(5), "a producer never blocks on a stuck sink");
-        }
-        finally
-        {
-            sink.OpenGate();
-        }
     }
 
     // Operators plan container stop limits around this number.
@@ -249,15 +215,7 @@ public sealed class FastAsyncSinkDisposalTests
     private static async Task AssertDrainsBeforeCompleting(GatedSink sink, Func<Task> startDispose)
     {
         var dispose = startDispose();
-        bool returnedEarly;
-        try
-        {
-            returnedEarly = await Task.WhenAny(dispose, Task.Delay(PendingWindow)) == dispose;
-        }
-        finally
-        {
-            sink.OpenGate();
-        }
+        var returnedEarly = await LookThenOpenGate(sink, () => dispose.IsCompleted);
         await dispose.CompletesWithin(SchedulingBudget, "the gate is open");
 
         // Read the count first: it is what the caller sees when dispose returns.

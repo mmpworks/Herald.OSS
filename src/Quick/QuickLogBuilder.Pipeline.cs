@@ -862,10 +862,11 @@ public sealed partial class QuickLogBuilder
     /// Ergonomic parallel to Serilog's
     /// <c>.Destructure.ByTransforming&lt;T&gt;(r =&gt; new { r.Path, r.Method })</c>.
     /// Policies are evaluated in registration order; register the most
-    /// specific types first. The projection runs only when a value of
-    /// <typeparamref name="T"/> reaches the <c>{@Name}</c> capture mode
-    /// during rendering, so configuring a policy for a rarely-logged
-    /// type has zero cost on the rest of the pipeline.
+    /// specific types first. The projection runs when a value of
+    /// <typeparamref name="T"/> is logged with <c>{@Name}</c>, before any
+    /// output sees it. It also runs once while the logger is built for each
+    /// <c>WithFastEnrichment</c> value of that type, so an exported
+    /// configuration never holds the original.
     /// </remarks>
     public QuickLogBuilder Destructure<T>(Func<T, object?> projection)
     {

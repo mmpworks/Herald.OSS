@@ -19,7 +19,7 @@ namespace MMP.Herald.Pipeline.Kernel;
 /// threads never take the lock; they read the kernel only.
 /// </para>
 /// </summary>
-internal sealed class FastPathAsyncSinkSlot(KernelHolder kernelHolder)
+internal sealed class FastPathAsyncSinkSlot(KernelHolder kernelHolder, Func<LogKernel, LogKernel> withRecorder)
 {
     private readonly object _sync = new();
     private readonly List<FastPathAsyncSink> _retired = [];
@@ -50,7 +50,7 @@ internal sealed class FastPathAsyncSinkSlot(KernelHolder kernelHolder)
 
             var next = new FastPathAsyncSink(new FastPathAsyncSinkTarget(sinks), boundedCapacity);
             var prior = RetireCurrent();
-            _currentKernel = KernelCompiler.CompileFanOut(new ILogger[] { next });
+            _currentKernel = withRecorder(KernelCompiler.CompileFanOut(new ILogger[] { next }));
             Volatile.Write(ref _current, next);
             kernelHolder.Swap(_currentKernel);
             return prior;
@@ -111,7 +111,7 @@ internal sealed class FastPathAsyncSinkSlot(KernelHolder kernelHolder)
         lock (_sync)
         {
             if (_current is null) return;
-            var next = KernelCompiler.CompileFanOut(new[] { target(_current) });
+            var next = withRecorder(KernelCompiler.CompileFanOut(new[] { target(_current) }));
             kernelHolder.TrySwap(expected: _currentKernel, next);
         }
     }

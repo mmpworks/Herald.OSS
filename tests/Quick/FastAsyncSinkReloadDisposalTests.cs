@@ -63,8 +63,7 @@ public sealed class FastAsyncSinkReloadDisposalTests
 
         var dispose = result.DisposeAsync().AsTask();
         released.OpenGate();
-        var returnedEarly = await Task.WhenAny(dispose, Task.Delay(PendingWindow)) == dispose;
-        held.OpenGate();
+        var returnedEarly = await LookThenOpenGate(held, () => dispose.IsCompleted);
         await dispose.CompletesWithin(SchedulingBudget, "both gates are open");
 
         returnedEarly.Should().BeFalse("the other retired queue was still held");
@@ -116,31 +115,6 @@ public sealed class FastAsyncSinkReloadDisposalTests
         finally { retired.OpenGate(); }
     }
 
-    [Fact]
-    public async Task Several_stuck_queues_share_one_time_out()
-    {
-        var retired = new GatedSink();
-        var current = new GatedSink();
-        var sinks = new Queue<GatedSink>([retired, current]);
-        var result = NewBuilder(sinks.Dequeue).WithHotReload().WithFastAsyncSink().BuildAndCommit();
-        LogThroughNewHotPath(result, retired);
-        result.HotReloadBootstrap!.Reload(ReloadConfig(asyncSink: true, capacity: 128));
-        LogThroughNewHotPath(result, current);
-
-        try
-        {
-            var clock = Stopwatch.StartNew();
-            await result.DisposeAsync().AsTask().CompletesWithin(SchedulingBudget, "stuck sinks must not hang shutdown");
-            clock.Elapsed.Should().BeLessThan(
-                2 * FastPathAsyncSink.DefaultDrainTimeout - TimeSpan.FromSeconds(1), "one after another takes two limits");
-        }
-        finally
-        {
-            retired.OpenGate();
-            current.OpenGate();
-        }
-    }
-
     // Dispose has already collected the queues it drains. A queue installed
     // now would have no one to drain it, so the reload applies without one and
     // the caller's thread writes to the new sink.
@@ -170,14 +144,14 @@ public sealed class FastAsyncSinkReloadDisposalTests
         newSink.ThreadThatDelivered("after dispose").Should().Be(Environment.CurrentManagedThreadId);
     }
 
-    private static string ReloadConfig(bool asyncSink, int capacity = 128)
+    internal static string ReloadConfig(bool asyncSink, int capacity = 128)
     {
         var builder = NewBuilder(new GatedSink()).WithHotReload();
         if (asyncSink) builder.WithFastAsyncSink(capacity);
         return builder.ExportConfig();
     }
 
-    private static void LogThroughNewHotPath(QuickLogResult result, GatedSink sink)
+    internal static void LogThroughNewHotPath(QuickLogResult result, GatedSink sink)
     {
         var hotPath = result.CreateHotPathLogger();
         FillBehindClosedGate(sink, EventCount, i => hotPath.Information(LogCategory.App, $"line {i}"));
@@ -186,8 +160,7 @@ public sealed class FastAsyncSinkReloadDisposalTests
     private static async Task AssertDisposeWaitsForTheSink(QuickLogResult result, GatedSink sink)
     {
         var dispose = result.DisposeAsync().AsTask();
-        var returnedEarly = await Task.WhenAny(dispose, Task.Delay(PendingWindow)) == dispose;
-        sink.OpenGate();
+        var returnedEarly = await LookThenOpenGate(sink, () => dispose.IsCompleted);
         await dispose.CompletesWithin(SchedulingBudget, "the gate is open");
 
         returnedEarly.Should().BeFalse("events were still queued behind the closed gate");

@@ -56,12 +56,11 @@ public sealed class SwitchableLevelFilter : ILogFilter
             }
         }
 
-        var effectiveSwitch = _categoryMap is not null
-            ? _categoryMap.GetOrDefault(logEvent.Category.Value, _globalSwitch)
-            : _globalSwitch;
-
-        return _levelRegistry.IsAtOrAbove(logEvent.Level, effectiveSwitch.MinimumLevel);
+        return _levelRegistry.IsAtOrAbove(logEvent.Level, CurrentMinimum(logEvent.Category));
     }
+
+    internal LogLevel CurrentMinimum(LogCategory category) =>
+        (_categoryMap?.GetOrDefault(category.Value, _globalSwitch) ?? _globalSwitch).MinimumLevel;
 
     private static bool IsAuditEvent(LogEvent logEvent)
     {

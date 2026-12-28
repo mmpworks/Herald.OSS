@@ -52,7 +52,7 @@ same host and the same .NET 10.0.8 runtime.
 | Redaction overhead (fast path) | +8 ns vs baseline, 0 B | No peer ships an equivalent fast path |
 | Hot-reload JSON config swap | 40 μs end-to-end | No peer ships JSON-driven runtime swap |
 | Kernel fan-out, 16 sinks | 26 ns | Flat scaling 1 → 16 sinks |
-| Flight recorder, below-floor capture | ~0.5 μs, 728 B | Each held event is built in full; see §14 |
+| Flight recorder, below-floor capture | 177 ns, 0 B | Slots are reserved once, at the start; see §14 |
 | Sink isolation, 1 throwing sink of 5 | 2.4 μs/event | Pipeline survives; cost is .NET exception overhead |
 | MEL adapter (Herald via `ILogger<T>`) | 149 ns, 168 B | MEL native is 152 ns, 208 B |
 | UTF-8 format end-to-end | 403 ns, 224 B | ZLogger 277 ns, 67 B is fastest |
@@ -412,11 +412,11 @@ the buffer on `error`.
 
 | Path | Mean | Allocated |
 |---|---:|---:|
-| Below-floor capture (recorder on) | 490 ns | 728 B |
-| Below-floor reject (recorder off) | 4.8 ns | — |
-| Trigger emit (empty buffer) | 452 ns | 704 B |
+| Below-floor capture (recorder on) | 177 ns | — |
+| Below-floor reject (recorder off) | 2.3 ns | — |
+| Trigger emit (empty buffer) | 54 ns | — |
 
-Source: `flight-recorder-net10-2026-12-28.md` (short job, wide error). The 2026-05-14 numbers were
+Source: `flight-recorder-net10-0.14.2.md` (short job, wide error). The 2026-05-14 numbers were
 withdrawn: that run timed rejected events.
 
 ---
@@ -620,7 +620,7 @@ allocations byte-identical to baseline on every Herald path) is at
 - `mel-adapter-net10-2026-05-14T23-10Z.md`
 - `utf8-format-net10-2026-05-14T23-10Z.md`
 - `sink-isolation-net10-2026-05-14T23-10Z.md`
-- `flight-recorder-net10-2026-05-14T23-10Z.md`
+- `flight-recorder-net10-0.14.2.md`
 - `kernel-mixed-sink-net10-2026-05-14T23-10Z.md`
 - `destructure-net10-2026-05-14T23-10Z.md`
 - `hot-reload-cutover-net10-2026-05-14T23-10Z.md`
