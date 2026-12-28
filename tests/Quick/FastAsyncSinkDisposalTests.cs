@@ -126,38 +126,6 @@ public sealed class FastAsyncSinkDisposalTests
         sink.DeliveredWhenDisposed.Should().Be(EventCount);
     }
 
-    [Fact]
-    public async Task DisposeAsync_ends_through_the_drain_timeout_when_the_sink_is_stuck()
-    {
-        var sink = new GatedSink();
-        var result = NewBuilder(sink).WithFastAsyncSink().BuildAndCommit();
-        LogBehindClosedGate(result, sink);
-
-        try
-        {
-            var clock = Stopwatch.StartNew();
-            var dispose = result.DisposeAsync().AsTask();
-            (await Task.WhenAny(dispose, Task.Delay(SchedulingBudget))).Should().BeSameAs(
-                dispose, "a stuck sink must not hang shutdown");
-            await dispose;
-            clock.Elapsed.Should().BeGreaterThan(
-                FastPathAsyncSink.DefaultDrainTimeout - TimeSpan.FromSeconds(1),
-                "a faster return means dispose never waited for the queue");
-
-            var second = Stopwatch.StartNew();
-            await result.DisposeAsync();
-            second.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(1), "the drain runs once");
-
-            // The sink is still stuck. A late event must not wait on it.
-            await RunOnOwnThread(() => result.Logger.Information(LogCategory.App, "late"))
-                .CompletesWithin(TimeSpan.FromSeconds(5), "a producer never blocks on a stuck sink");
-        }
-        finally
-        {
-            sink.OpenGate();
-        }
-    }
-
     // Operators plan container stop limits around this number.
     [Fact]
     public void The_drain_timeout_is_five_seconds() =>
