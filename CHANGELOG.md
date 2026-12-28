@@ -107,7 +107,8 @@ this project adheres to [Semantic Versioning](https://semver.org/).
   "two")` with the same template threw `IndexOutOfRangeException`. The cache of
   property names had one entry per naming policy and template, and the second
   call read the one name of the first call. The number of values is now part of
-  the key. A cached call still does one lookup and allocates nothing. Such a
+  the key. A cached call still does one lookup and allocates nothing. The first
+  call of a template that is not intercepted allocates 8 bytes more, once. A
   template takes one of the 8,192 cache entries for each number of values.
   `NameResolverCache.TryGetCached` has a new overload with the number of
   values. The earlier overload stays and finds an entry of any number of values.
