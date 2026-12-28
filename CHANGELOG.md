@@ -53,7 +53,7 @@ this project adheres to [Semantic Versioning](https://semver.org/).
   `Information("{A} {B}", "a", null)` logs `a null`. Earlier versions logged
   `a {B}` and lost the value. A null in another position gave a compile error
   or a `RuntimeBinderException`.
-  - Size: 160 more public methods. With every change in this section,
+  - Size: 160 more public methods. With all the typed-call changes listed here,
     `Herald.OSS.dll` grows by 122,880 bytes: from 2,159,104 to 2,281,984 bytes
     for net8.0, and from 2,215,424 to 2,338,304 bytes for net10.0. Both are
     Release builds with `ContinuousIntegrationBuild=true`.
