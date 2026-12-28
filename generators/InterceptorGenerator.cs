@@ -438,6 +438,10 @@ public sealed class InterceptorGenerator : IIncrementalGenerator
             }
         }
 
+        // An argument after the values fills the guard or a name by position.
+        // The literal bake cannot honour that name either.
+        if (args.Count > templateParamIndex + 1 + arity) return null;
+
         // Caller-argument-expression names: pull from the syntactic args
         // following the template. The compiler will pass these as the CAE
         // strings; we extract them at build time so the baked literals
