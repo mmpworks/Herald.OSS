@@ -137,8 +137,6 @@ internal sealed class HeraldMelLogger : MEL.ILogger
             }
         }
 
-        var message = formatter(state, exception);
-
         IReadOnlyDictionary<string, object?>? context = null;
         if (exception is not null)
         {
@@ -152,7 +150,10 @@ internal sealed class HeraldMelLogger : MEL.ILogger
             ? new LogEventId(eventId.Id, eventId.Name)
             : null;
 
-        // Extract structured properties from MEL state if available
+        // Extract structured properties from MEL state if available. The template
+        // comes from the state too: a string from the formatter already contains
+        // the values, so redaction by property name could not remove them.
+        string? originalFormat = null;
         IReadOnlyList<LogProperty>? properties = null;
         if (state is IReadOnlyList<KeyValuePair<string, object?>> stateProperties)
         {
@@ -160,13 +161,17 @@ internal sealed class HeraldMelLogger : MEL.ILogger
             foreach (var kvp in stateProperties)
             {
                 // MEL uses "{OriginalFormat}" for the template -- skip it
-                if (kvp.Key == "{OriginalFormat}") continue;
+                if (kvp.Key == "{OriginalFormat}")
+                {
+                    originalFormat = kvp.Value as string;
+                    continue;
+                }
                 props.Add(new LogProperty(kvp.Key, kvp.Value));
             }
             if (props.Count > 0) properties = props;
         }
 
-        _heraldLogger.Log(heraldLevel, _category, message, properties, context, heraldEventId);
+        _heraldLogger.Log(heraldLevel, _category, originalFormat ?? formatter(state, exception), properties, context, heraldEventId);
     }
 
     public IDisposable? BeginScope<TState>(TState state) where TState : notnull

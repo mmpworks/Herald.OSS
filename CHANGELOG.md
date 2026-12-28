@@ -132,6 +132,47 @@ this project adheres to [Semantic Versioning](https://semver.org/).
   holes logged the two names swapped. A custom naming policy received `arg1`
   instead of the argument text. A call with one `dynamic` value no longer gets
   an interceptor.
+
+## [0.14.1] — 2026-12-28
+
+### Fixed
+
+- **`WithFastRedaction` no longer skips events that leave the kernel path.** The rules ran on the
+  kernel path only. An event that took the decorator chain kept its original
+  values, in the properties and in the rendered message. That happened with a
+  custom filter, async logging, batching or any other option that turns the
+  kernel off, on every call through a `ForContext` logger, and on any call with
+  a context or an event id. `WithFastEnrichment` had the same gap. Both now run
+  on both paths. Calls through the Microsoft.Extensions.Logging adapter with an
+  exception, an event id or more than 16 properties are covered too: the
+  adapter passed Herald a message that already contained the values. A hot
+  reload now installs new rules before it switches sinks, and a reload that
+  changes only the level no longer skips them. **Action for users of `WithFastRedaction` on 0.14.0 or
+  earlier:** check stored logs for values the rules should have hidden. Not
+  covered: context values, values added by `WithFastEnrichment`, events
+  injected through `Log(LogEvent)`, and Microsoft logging state that carries no
+  template.
+- **`WithFlightRecorder()` now records.** The setting was accepted and ignored:
+  the policy was dropped between the configuration mapper and the pipeline
+  factory, no preset strategy listed the step, the logger rejected
+  below-minimum events before the recorder saw them, and the level filter would
+  have dropped them again on replay. Herald now adds the step before filtering
+  when a recorder is configured. Held events reach the sinks, in order, before
+  the event that triggers them. (When two threads log errors at the same
+  moment, the second error can arrive between the first one's held events.) It works with async logging, runtime level
+  switches and hot reload. **Cost:** a held event is built in full and
+  allocates, and `IsEnabled` returns true for held levels. A hot reload
+  discards events that are held at that moment.
+- **A hot reload that lowers the minimum level now takes effect.** The live
+  logger kept the entry level it was built with, so events the new
+  configuration accepts were still rejected. A `ForContext` logger created
+  before the reload still keeps its old level.
+- **The published flight recorder benchmark was invalid.** The 2026-05-14 run
+  timed events the logger had rejected. The benchmark now proves that events
+  come back before it measures anything.
+- **Documentation no longer says that recorder settings need a Pro edition.**
+  No such check exists in this repository.
+
 - **A `with` copy of `LogEvent` no longer answers `GetProperty` from the
   original properties.** `LogEvent` caches a property-name index on the first
   `GetProperty` or `HasProperty` call. The compiler-generated copy constructor
