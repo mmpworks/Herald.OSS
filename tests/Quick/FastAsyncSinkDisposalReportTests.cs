@@ -7,6 +7,8 @@ using System.Threading.Tasks;
 using FluentAssertions;
 using MMP.Herald.Diagnostics;
 using MMP.Herald.Events;
+using MMP.Herald.Pipeline.Kernel;
+using MMP.Herald.Quick;
 using Xunit;
 using static MMP.Herald.OSS.Tests.Quick.FastAsyncSinkTestRig;
 
@@ -53,6 +55,19 @@ public sealed class FastAsyncSinkDisposalReportTests
                 "Async sink shutdown: 9 queued, 0 delivered, 0 failed, 0 dropped by a full queue, 0 dropped during the drain, 9 abandoned at the time-out");
         }
         finally { sink.OpenGate(); }
+    }
+
+    // A consumer that is not finished counts as holding one event. When it never
+    // held one, the line must not say that more was abandoned than was queued.
+    [Fact]
+    public async Task Abandoned_is_never_more_than_queued()
+    {
+        var sink = new GatedSink();
+        await using var neverUsed = new FastPathAsyncSink(sink);
+
+        var report = FastPathAsyncSinkDrainReport.Create(default, default, [neverUsed]);
+
+        report.Abandoned.Should().Be(0);
     }
 
     // A clean shutdown is not a failure. A host that alerts on its failure

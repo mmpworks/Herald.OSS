@@ -2,6 +2,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 
 namespace MMP.Herald.Pipeline.Kernel;
@@ -26,6 +27,9 @@ internal sealed class FastPathAsyncSinkSlot(KernelHolder kernelHolder)
     private LogKernel? _currentKernel;
     private bool _isClosed;
 
+    // The retired queues that are empty and no longer on the list.
+    private FastPathAsyncSinkTotals _forgotten;
+
     /// <summary>
     /// The installed async sink. It stays here after <see cref="Close"/>, so
     /// its counters can be read after dispose.
@@ -33,18 +37,18 @@ internal sealed class FastPathAsyncSinkSlot(KernelHolder kernelHolder)
     public FastPathAsyncSink? Current => Volatile.Read(ref _current);
 
     /// <summary>
-    /// Queue events for <paramref name="inner"/> from now on. Returns the
+    /// Queue events for <paramref name="sinks"/> from now on. Returns the
     /// replaced async sink, which the caller must dispose. A closed slot
     /// ignores the call: no one would drain the new queue, so the kernel the
     /// caller already installed keeps writing to the sinks directly.
     /// </summary>
-    public FastPathAsyncSink? Install(ILogger inner, int boundedCapacity)
+    public FastPathAsyncSink? Install(SafeCompositeLogger sinks, int boundedCapacity)
     {
         lock (_sync)
         {
             if (_isClosed) return null;
 
-            var next = new FastPathAsyncSink(inner, boundedCapacity);
+            var next = new FastPathAsyncSink(new FastPathAsyncSinkTarget(sinks), boundedCapacity);
             var prior = RetireCurrent();
             _currentKernel = KernelCompiler.CompileFanOut(new ILogger[] { next });
             Volatile.Write(ref _current, next);
@@ -84,6 +88,16 @@ internal sealed class FastPathAsyncSinkSlot(KernelHolder kernelHolder)
         }
     }
 
+    /// <summary>The totals of every queue since the pipeline was built.</summary>
+    public FastPathAsyncSinkTotals Totals()
+    {
+        lock (_sync)
+        {
+            var retired = Sum(_forgotten, _retired);
+            return _current is null ? retired : retired.Add(_current);
+        }
+    }
+
     /// <summary>
     /// Send later events straight to the sinks. Does nothing when a reload has
     /// installed another kernel since.
@@ -98,11 +112,17 @@ internal sealed class FastPathAsyncSinkSlot(KernelHolder kernelHolder)
         }
     }
 
+    private static FastPathAsyncSinkTotals Sum(
+        FastPathAsyncSinkTotals seed, IEnumerable<FastPathAsyncSink> sinks) =>
+        sinks.Aggregate(seed, static (totals, sink) => totals.Add(sink));
+
     // Drops the drained entries first, so the list does not grow with the
-    // number of reloads.
+    // number of reloads. Their totals stay for the shutdown report.
     private FastPathAsyncSink? RetireCurrent()
     {
-        _retired.RemoveAll(static sink => sink.IsDrained);
+        var drained = _retired.FindAll(static sink => sink.IsDrained);
+        _forgotten = Sum(_forgotten, drained);
+        _retired.RemoveAll(drained.Contains);
         if (_current is not null) _retired.Add(_current);
         return _current;
     }

@@ -67,8 +67,9 @@ internal sealed class FastPathAsyncSinkOwner(
     // time-out covers them all.
     private async ValueTask<FastPathAsyncSinkDrainReport> DrainWrappersAsync()
     {
-        var wrappers = logger.FastPathAsyncSinkSlot.Close();
-        var droppedBefore = FastPathAsyncSinkDrainReport.TotalDropped(wrappers);
+        var slot = logger.FastPathAsyncSinkSlot;
+        var wrappers = slot.Close();
+        var before = slot.Totals();
         // DrainAsync, because DisposeAsync goes on waiting for a stuck sink
         // after the time-out.
         await Task.WhenAll(wrappers.Select(static w => w.DrainAsync().AsTask())).ConfigureAwait(false);
@@ -79,10 +80,10 @@ internal sealed class FastPathAsyncSinkOwner(
         // block the caller on it.
         if (wrappers.All(static w => w.IsDrained))
         {
-            logger.FastPathAsyncSinkSlot.BypassCurrent();
+            slot.BypassCurrent();
         }
 
         // Counted after the bypass, because until then a wrapper drops events.
-        return FastPathAsyncSinkDrainReport.Create(wrappers, droppedBefore);
+        return FastPathAsyncSinkDrainReport.Create(before, after: slot.Totals(), wrappers);
     }
 }
