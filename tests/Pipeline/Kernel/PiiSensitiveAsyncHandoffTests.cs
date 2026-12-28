@@ -132,6 +132,30 @@ public sealed class PiiSensitiveAsyncHandoffTests
         AssertTextWasMadeByTheCaller(card, sink);
     }
 
+    // The renderer adds a second property for a hole such as {@card}. When the
+    // event reaches the sink already rendered, that copy crosses the queue too.
+    [Theory]
+    [InlineData("{@card}")]
+    [InlineData("{$card}")]
+    [InlineData("{card:N2}")]
+    public async Task The_copy_that_the_renderer_adds_for_a_hole_is_text_too(string hole)
+    {
+        using var sink = GatedSink.Create(kernelInner: true);
+        await using var async = new FastPathAsyncSink(sink);
+        var card = new TenantCard();
+        var rendered = new MessageTemplateParser().Render("Paid with " + hole, [Pii(card)]);
+
+        Tenant.Value = CallerTenant;
+        Send(async, false, rendered.Properties.ToArray());
+        Tenant.Value = LaterTenant;
+        sink.Release();
+
+        var received = sink.WaitFor(1)[0].Properties;
+        received.Should().HaveCount(2).And.OnlyContain(static p => Equals(p.Value, CallerText));
+        var caller = (Environment.CurrentManagedThreadId, CallerTenant);
+        card.Calls.Should().Equal(caller, caller);
+    }
+
     // LogPropertyVisibility is an open record, so an equal instance is the same tag.
     [Fact]
     public async Task An_equal_visibility_instance_is_honoured()

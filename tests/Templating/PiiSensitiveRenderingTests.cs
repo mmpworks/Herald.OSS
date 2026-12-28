@@ -79,6 +79,95 @@ public sealed class PiiSensitiveRenderingTests
             .Should().Contain(Rendered).And.Contain(Secret);
     }
 
+    // ── A hole that changes the capture mode or the format ───────────────
+
+    // The renderer adds a second property for such a hole. That copy is the one
+    // the console and the live view find, so it must carry the tag as well.
+    private static readonly string[] Holes = ["{@card}", "{$card}", "{card:N2}"];
+
+    public static TheoryData<string, string> HiddenHoles
+    {
+        get
+        {
+            var data = new TheoryData<string, string>();
+            foreach (var visibility in new[] { "Silent", "PiiSensitive" })
+                foreach (var hole in Holes)
+                    data.Add(visibility, hole);
+            return data;
+        }
+    }
+
+    public static TheoryData<string, string, string> HiddenHolesByRoute
+    {
+        get
+        {
+            var data = new TheoryData<string, string, string>();
+            foreach (var visibility in new[] { "Silent", "PiiSensitive" })
+                foreach (var hole in Holes)
+                    foreach (var route in new[] { "kernel", "chain", "async" })
+                        data.Add(visibility, hole, route);
+            return data;
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(HiddenHoles))]
+    public void The_copy_for_a_hole_keeps_the_tag_and_the_value(string visibility, string hole)
+    {
+        var card = Event(visibility, hole).Properties.Where(static p => p.Name == "card").ToArray();
+
+        card.Should().HaveCount(2);
+        card.Should().OnlyContain(p => p.Visibility == new LogPropertyVisibility(visibility));
+        card.Should().OnlyContain(static p => Equals(p.Value, Secret));
+    }
+
+    [Theory]
+    [MemberData(nameof(HiddenHoles))]
+    public void Console_transformer_leaves_the_value_out_for_a_hole(string visibility, string hole)
+    {
+        ConsoleText(Event(visibility, hole)).Should().EndWith(" - " + Rendered);
+    }
+
+    [Theory]
+    [MemberData(nameof(HiddenHoles))]
+    public void Live_log_entry_leaves_the_value_out_for_a_hole(string visibility, string hole)
+    {
+        var entry = LiveLogEntry.FromLogEvent(1, Event(visibility, hole));
+
+        entry.PropertyNames.Should().Equal("user");
+        entry.PropertyValues.Keys.Should().Equal("user");
+        entry.Fragments.Should().NotContain(f => f.Text.Contains(Secret) || f.Text == "card");
+    }
+
+    [Theory]
+    [MemberData(nameof(HiddenHoles))]
+    public void Json_output_keeps_the_value_for_a_hole(string visibility, string hole)
+    {
+        new JsonFormatter(LogLevelRegistry.CreateDefault()).Format(Event(visibility, hole))
+            .Should().Contain(Rendered).And.Contain(Secret);
+    }
+
+    [Theory]
+    [MemberData(nameof(HiddenHolesByRoute))]
+    public Task Public_logger_call_shows_the_value_in_no_text_output_for_a_hole(
+        string visibility, string hole, string route) => AssertNoTextOutputShowsTheValue(visibility, route, hole);
+
+    [Theory]
+    [InlineData("{@card}")]
+    [InlineData("{$card}")]
+    [InlineData("{card:N2}")]
+    public void An_untagged_value_still_shows_for_a_hole(string hole)
+    {
+        var e = Event(null, hole);
+
+        e.Message.Should().Be("Paid with [" + Secret + "] by Kaelen");
+        e.Properties.Should().OnlyContain(static p => p.Visibility == null);
+        ConsoleText(e).Should().EndWith(" - " + e.Message);
+        LiveLogEntry.FromLogEvent(1, e).PropertyNames.Should().Equal("card", "user", "card");
+    }
+
+    // ── Through the public logger ────────────────────────────────────────
+
     // "chain" passes a context, which the kernel path does not carry.
     [Theory]
     [InlineData("Silent", "kernel")]
@@ -87,7 +176,10 @@ public sealed class PiiSensitiveRenderingTests
     [InlineData("PiiSensitive", "kernel")]
     [InlineData("PiiSensitive", "chain")]
     [InlineData("PiiSensitive", "async")]
-    public async Task Public_logger_call_shows_the_value_in_no_text_output(string visibility, string route)
+    public Task Public_logger_call_shows_the_value_in_no_text_output(string visibility, string route) =>
+        AssertNoTextOutputShowsTheValue(visibility, route, "{card}");
+
+    private static async Task AssertNoTextOutputShowsTheValue(string visibility, string route, string hole)
     {
         var caller = Environment.CurrentManagedThreadId;
         var console = new CapturingWriter();
@@ -107,7 +199,7 @@ public sealed class PiiSensitiveRenderingTests
         // Dispose drains the queue, so every sink has the event after this block.
         await using (var pipeline = builder.BuildAndCommit())
         {
-            pipeline.Logger.Information(LogCategory.App, Template,
+            pipeline.Logger.Information(LogCategory.App, TemplateWith(hole),
                 context: route == "chain" ? new Dictionary<string, object?> { ["request"] = "r-1" } : null,
                 properties: Properties(visibility));
             structured.WaitFor(1);
@@ -122,19 +214,26 @@ public sealed class PiiSensitiveRenderingTests
         structured.Events.Single().Properties.Should().Contain(p => p.Name == "card" && Equals(p.Value, Secret));
     }
 
-    private static LogProperty[] Properties(string visibility) =>
+    private static string TemplateWith(string hole) => Template.Replace("{card}", hole);
+
+    private static string ConsoleText(LogEvent e) =>
+        new ConsoleOutputTransformer(new NoBaseTransformer(), new NoStyleTheme())
+            .Transform(new LogRenderContext(e, default!, LogLevelRegistry.CreateDefault())).ToPlainText();
+
+    private static LogProperty[] Properties(string? visibility) =>
     [
-        new LogProperty("card", Secret, Visibility: new LogPropertyVisibility(visibility)),
+        new LogProperty("card", Secret, Visibility: visibility is null ? null : new LogPropertyVisibility(visibility)),
         new LogProperty("user", "Kaelen"),
     ];
 
     // Message comes from the renderer, as in a real event.
-    private static LogEvent Event(string visibility)
+    private static LogEvent Event(string? visibility, string hole = "{card}")
     {
-        var rendered = new MessageTemplateParser().Render(Template, Properties(visibility));
+        var template = TemplateWith(hole);
+        var rendered = new MessageTemplateParser().Render(template, Properties(visibility));
         return new LogEvent(
             DateTimeOffset.UnixEpoch, KnownLogLevels.Information, LogCategory.App,
-            Template, rendered.Message, rendered.Properties, LogEvent.EmptyContext);
+            template, rendered.Message, rendered.Properties, LogEvent.EmptyContext);
     }
 
     // One kernel sink that feeds the live capture and keeps the structured event.
