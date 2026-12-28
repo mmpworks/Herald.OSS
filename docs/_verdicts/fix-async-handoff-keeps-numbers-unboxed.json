@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "pass": true,
+  "verified": "[suppressed: public repo]",
+  "blockers": [],
+  "reviewer": "two same-vendor reviewers, fresh context (kernel-path rule: two reviewers)",
+  "branch": "fix/async-handoff-keeps-numbers-unboxed",
+  "commit": "eb014dd",
+  "anchor": {
+    "commandRun": "dotnet test tests/Herald.OSS.Tests.csproj -c Release --no-build -f net10.0",
+    "outputTail": "[suppressed: public repo]"
+  },
+  "untestedScope": "No review by a model from another vendor. ARM64 by reading only. The benchmark is a short job of 3 iterations; it shows no change in time and its remaining 5 to 18 B on the async route is attributed to the drain's wait by a separate measurement. Events over 16 properties allocate on each call. float, uint and enum arguments box on both routes. CI has not run yet.",
+  "notes": "[suppressed: public repo]",
+  "publicRedacted": true
+}
