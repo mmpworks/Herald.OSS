@@ -15,19 +15,17 @@ namespace MMP.Herald.Pipeline.Kernel;
 /// <summary>
 /// Kernel-aware async sink wrapper. Stays on the kernel fast path —
 /// the kernel hands the buffer directly to <see cref="Log(in LogEventBuffer)"/>;
-/// the producer constructs an inline <c>AsyncEnvelope</c> value on its stack,
-/// copies it into a bounded <see cref="Channel{T}"/>, and returns. A background
-/// task drains the channel and forwards events to the inner sink.
+/// the producer copies it into a reused <c>AsyncEnvelope</c>, writes that to a
+/// bounded <see cref="Channel{T}"/>, and returns. A background task drains the
+/// channel and forwards events to the inner sink.
 ///
 /// <para>
-/// <b>Lever A — inline envelope handoff.</b> The producer-side payload is
-/// the inline <c>AsyncEnvelope</c> struct: a header + <c>[InlineArray(8)]</c>
-/// slot buffer + optional overflow array. Zero per-event heap allocation on
-/// the producer when arity ≤ 8 (the 99%+ case); one overflow array when
-/// arity > 8. The earlier shape carried a heap <see cref="LogEvent"/>
-/// through <c>Channel&lt;LogEvent&gt;</c> at ~296 B/event. Design rationale
-/// and re-measure data:
-/// <c>docs/_wip/lever-a-paced-remeasure-2026-05-27/async-handoff-design-space-catalog.md</c>.
+/// <b>Reused envelopes.</b> Each sink keeps the envelopes that the drain has
+/// finished with and fills them again. The producer allocates only while the
+/// queue is deeper, or an event is wider, than that envelope has held before.
+/// After that an event of up to 16 properties allocates nothing on either
+/// thread, and numbers are not boxed. The queue carries a reference, so the
+/// size of an event does not lengthen the time under the queue's lock.
 /// </para>
 ///
 /// <para>
@@ -42,16 +40,15 @@ namespace MMP.Herald.Pipeline.Kernel;
 /// </para>
 ///
 /// <para>
-/// <b>Drain reconstitution.</b> The consumer reads each envelope and
-/// reconstitutes for the inner sink: when the inner implements
-/// <see cref="IKernelSink"/>, the drain builds a <see cref="LogEventBuffer"/>
-/// on its own stack (via an <c>[InlineArray(8)]</c> local) and hands it
-/// to <see cref="IKernelSink.Log(in LogEventBuffer)"/> — truly 0-alloc
-/// system-wide. When the inner is legacy-only, the drain materialises a
-/// heap <see cref="LogEvent"/> at the boundary and forwards via
-/// <see cref="ILogger.Log(LogEvent)"/> — the allocation moves from the
-/// producer thread to the drain thread, where it amortises behind the
-/// single-reader without producer contention.
+/// <b>What the inner sink receives.</b> The same shape the producer used, as on
+/// the sync route. A typed-argument call arrives in
+/// <see cref="LogEventBuffer.CompactProperties"/>; a call with full records
+/// arrives in <see cref="LogEventBuffer.Properties"/>. A sink must read the span
+/// that is not empty. The buffer is valid only during the call: the envelope is
+/// cleared and reused after it. When the inner is legacy-only, the drain
+/// materialises a heap <see cref="LogEvent"/> and forwards via
+/// <see cref="ILogger.Log(LogEvent)"/>; that allocation, and one box for each
+/// number, is on the drain thread.
 /// </para>
 ///
 /// <para>
@@ -98,6 +95,7 @@ public sealed class FastPathAsyncSink : ILogger, IKernelSink, IAsyncDisposable
     private readonly ILogger _inner;
     private readonly IKernelSink? _innerKernel;
     private readonly Channel<AsyncEnvelope> _channel;
+    private readonly AsyncEnvelopePool _pool = new();
     private readonly CancellationTokenSource _cts;
     private readonly Task _consumer;
 
@@ -190,33 +188,34 @@ public sealed class FastPathAsyncSink : ILogger, IKernelSink, IAsyncDisposable
     public string ConstructionTenant => _constructionTenant;
 
     /// <summary>
-    /// Kernel-path entry. Materialise the buffer to an inline value-typed
-    /// envelope on the producer's stack, enqueue, return. Zero heap on the
-    /// producer when arity ≤ 8; one overflow array when arity > 8. The
-    /// envelope ride is by-value into the channel slot.
+    /// Kernel-path entry. Copy the buffer into a reused envelope, enqueue,
+    /// return. The producer allocates only when the queue is deeper than it
+    /// has been before; a warm sink allocates nothing, at any property count
+    /// up to 16.
     /// </summary>
     public void Log(in LogEventBuffer buffer)
     {
-        var envelope = new AsyncEnvelope(in buffer);
-        if (_channel.Writer.TryWrite(envelope))
-        {
-            Interlocked.Increment(ref _writtenCount);
-        }
-        else
-        {
-            Interlocked.Increment(ref _droppedCount);
-        }
+        var envelope = _pool.Rent();
+        envelope.Fill(in buffer);
+        Enqueue(envelope);
     }
 
     /// <summary>
-    /// Chain-path entry. Wraps the heap event in the inline envelope so the
-    /// drain code uniformly handles one shape. The eager-resolution pass
-    /// happens here on the producer thread (the chain caller's thread),
-    /// preserving the lazy-resolution contract.
+    /// Chain-path entry. Copies the heap event into the same envelope, so the
+    /// drain handles one type. Lazy factories resolve here, on the chain
+    /// caller's thread, which keeps the lazy-resolution contract.
     /// </summary>
     public void Log(LogEvent logEvent)
     {
-        var envelope = new AsyncEnvelope(logEvent);
+        var envelope = _pool.Rent();
+        envelope.Fill(logEvent);
+        Enqueue(envelope);
+    }
+
+    // After a successful write the drain owns the envelope, so the producer
+    // must not touch it again. A refused envelope is still the producer's.
+    private void Enqueue(AsyncEnvelope envelope)
+    {
         if (_channel.Writer.TryWrite(envelope))
         {
             Interlocked.Increment(ref _writtenCount);
@@ -224,6 +223,7 @@ public sealed class FastPathAsyncSink : ILogger, IKernelSink, IAsyncDisposable
         else
         {
             Interlocked.Increment(ref _droppedCount);
+            _pool.Return(envelope);
         }
     }
 
@@ -263,6 +263,11 @@ public sealed class FastPathAsyncSink : ILogger, IKernelSink, IAsyncDisposable
                     Interlocked.Increment(ref _drainErrorCount);
                     ReportDrainForwardError(envelope, ex);
                 }
+                finally
+                {
+                    // Last: the error report above still reads the envelope.
+                    _pool.Return(envelope);
+                }
             }
         }
         catch (OperationCanceledException)
@@ -294,7 +299,7 @@ public sealed class FastPathAsyncSink : ILogger, IKernelSink, IAsyncDisposable
         catch { /* failure-sink itself failed; swallow to keep drain alive */ }
     }
 
-    private void ReportDrainForwardError(in AsyncEnvelope envelope, Exception ex)
+    private void ReportDrainForwardError(AsyncEnvelope envelope, Exception ex)
     {
         if (_failureSink is null) return;
         // Carry only audit context — GenSource + envelope.TimeUtc + Level
@@ -314,56 +319,14 @@ public sealed class FastPathAsyncSink : ILogger, IKernelSink, IAsyncDisposable
         catch { /* failure-sink itself failed; swallow to keep drain alive */ }
     }
 
-    // Forward one envelope to the inner sink. Splits on inner-sink kind:
-    //   IKernelSink -> reconstitute LogEventBuffer on the drain's own stack
-    //                  via an [InlineArray(8)] local; truly 0-alloc.
-    //   else        -> materialise a heap LogEvent; the allocation moves
-    //                  to the drain thread (alloc relocated, not removed).
-    private void ForwardEnvelope(in AsyncEnvelope envelope)
+    // Forward one envelope to the inner sink in the shape the producer used.
+    // A legacy inner needs a heap LogEvent, so that allocation, and one box for
+    // each scalar, happen here on the drain thread.
+    private void ForwardEnvelope(AsyncEnvelope envelope)
     {
-        if (_innerKernel is not null)
-        {
-            ForwardAsBuffer(in envelope);
-        }
-        else
-        {
-            ForwardAsHeapEvent(in envelope);
-        }
-    }
-
-    private void ForwardAsBuffer(in AsyncEnvelope envelope)
-    {
-        if (envelope.Count <= 8)
-        {
-            LogPropertyDrainBuffer8 stackBuf = default;
-            var props = ((Span<LogProperty>)stackBuf).Slice(0, envelope.Count);
-            envelope.WriteSlotsTo(props);
-            var buffer = new LogEventBuffer(
-                envelope.TimeUtc, envelope.Level, envelope.Category,
-                envelope.MessageTemplate, envelope.Message, props,
-                envelope.EventId, envelope.GenSource);
-            _innerKernel!.Log(in buffer);
-        }
-        else
-        {
-            // Overflow: reconstitute via heap array (rare path, arity > 8).
-            var heapProps = envelope.ReconstituteProperties();
-            var buffer = new LogEventBuffer(
-                envelope.TimeUtc, envelope.Level, envelope.Category,
-                envelope.MessageTemplate, envelope.Message, heapProps,
-                envelope.EventId, envelope.GenSource);
-            _innerKernel!.Log(in buffer);
-        }
-    }
-
-    private void ForwardAsHeapEvent(in AsyncEnvelope envelope)
-    {
-        var evt = new LogEvent(
-            envelope.TimeUtc, envelope.Level, envelope.Category,
-            envelope.MessageTemplate, envelope.Message,
-            envelope.ReconstituteProperties(), LogEvent.EmptyContext,
-            envelope.EventId, CausedBy: null, GenSource: envelope.GenSource);
-        _inner.Log(evt);
+        var buffer = envelope.ToBuffer();
+        if (_innerKernel is not null) _innerKernel.Log(in buffer);
+        else _inner.Log(buffer.ToLogEvent());
     }
 
     /// <summary>
