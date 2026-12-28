@@ -563,6 +563,26 @@ public sealed class TypedArgsCSharp12BindingTests
             Run, "\"" + template + "\"", shortCall, longCall, longFirst, policy: null);
     }
 
+    [Theory]
+    [InlineData("\"no holes\", city, 5", "\"no holes\", user", "User")]
+    [InlineData("\"no holes\", city, zip, 5", "\"no holes\", user, town", "User", "Town")]
+    [InlineData("LogCategory.App, \"no holes\", city, 5", "LogCategory.App, \"no holes\", user", "User")]
+    [InlineData("\"no holes\", city, null", "\"no holes\", user", "User")]
+    public void Short_call_after_a_longer_call_uses_the_names_of_its_own_arguments(
+        string longCall, string shortCall, params string[] expected)
+    {
+        // Without holes, each name comes from the argument text. A name from the
+        // cached array of the longer call would start with "City".
+        var sink = new CapturingBridge();
+
+        Run("var city = \"Oslo\"; var zip = 150; var town = \"Bergen\"; "
+            + $"log.Information({longCall}); log.Information({shortCall});", BuildLogger(sink, policy: null));
+
+        sink.Captured.Should().HaveCount(2);
+        sink.Captured.First().Properties.First().Name.Should().Be("City");
+        sink.Captured.Last().Properties.Select(p => p.Name).Should().Equal(expected);
+    }
+
     // The routes that use the run-time name cache when the caller has interceptors.
     [Theory]
     [InlineData("dynamic value", "\"Hi {A}\"", "{0}, text", "{0}, text, null")]
