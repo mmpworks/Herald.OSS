@@ -223,6 +223,34 @@ public sealed class ChainHandoffResolutionTests
         Create("t", properties).Properties.Should().BeSameAs(properties);
     }
 
+    // A string cannot run code later, so a tagged string or null needs no copy.
+    // The Silent row is the control: it renders the same message and is never copied.
+    [Theory]
+    [InlineData("4111")]
+    [InlineData(null)]
+    public void A_tagged_string_or_null_adds_no_allocation(string? value)
+    {
+        LogProperty[] tagged =
+            [new LogProperty("user", "Kaelen"), new LogProperty("card", value, Visibility: LogPropertyVisibility.PiiSensitive)];
+        LogProperty[] control = [tagged[0], LogProperty.Silent("card", value)];
+
+        Create("t {card}", tagged).Properties.Should().BeSameAs(tagged);
+        BytesPerEvent(tagged).Should().Be(BytesPerEvent(control));
+    }
+
+    [Fact]
+    public void A_tagged_factory_that_returns_a_string_still_runs_on_the_caller()
+    {
+        var text = new string('4', 16);
+        var calls = 0;
+
+        var e = Create("t {card}", [LogProperty.Lazy(
+            "card", () => { calls++; return text; }, visibility: LogPropertyVisibility.PiiSensitive)]);
+
+        calls.Should().Be(1);
+        e.Properties.Single().Value.Should().BeSameAs(text);
+    }
+
     [Fact]
     public void A_factory_that_throws_gives_fallback_text_after_one_call()
     {
@@ -237,6 +265,24 @@ public sealed class ChainHandoffResolutionTests
     // ── Helpers ──────────────────────────────────────────────────────────
 
     private static (int Thread, string? Tenant) OnCaller => (Environment.CurrentManagedThreadId, CallerTenant);
+
+    // The lowest of several rounds, so a pool that grows once does not count.
+    private static long BytesPerEvent(LogProperty[] properties)
+    {
+        const int events = 200;
+        var factory = new LogEventFactory(
+            new SystemDateTimeProvider(), new MessageTemplateParser(),
+            new AsyncLocalLogScopeProvider(), new NullLogEnricher());
+        var lowest = long.MaxValue;
+        for (var round = 0; round < 10; round++)
+        {
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            for (var i = 0; i < events; i++)
+                factory.Create(KnownLogLevels.Information, LogCategory.App, "t {card}", properties);
+            lowest = Math.Min(lowest, GC.GetAllocatedBytesForCurrentThread() - before);
+        }
+        return lowest / events;
+    }
 
     private static LogEvent Create(
         string template, LogProperty[] properties, ILogEnricher? enricher = null, bool deferred = false)
