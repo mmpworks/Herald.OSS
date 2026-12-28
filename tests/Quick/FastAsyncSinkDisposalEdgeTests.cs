@@ -1,11 +1,14 @@
 #nullable enable
 
 using System;
+using System.Collections.Concurrent;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using FluentAssertions;
+using MMP.Herald.Diagnostics;
 using MMP.Herald.Events;
+using MMP.Herald.Failures;
 using MMP.Herald.Pipeline.Kernel;
 using MMP.Herald.Serilog;
 using Xunit;
@@ -107,18 +110,28 @@ public sealed class FastAsyncSinkDisposalEdgeTests
 
         sink.Delivered.Should().Equal(Lines(capacity + 1));
         result.Logger.FastPathAsyncSinkOrNull!.DroppedCount.Should().Be(1);
+        ((DiagnosticLogFailureSink)result.FailureSink).GetEntries().Should().BeEmpty(
+            "the event was dropped before dispose, so the shutdown lost nothing");
     }
 
     [Fact]
-    public async Task An_unused_queue_does_not_wait_for_the_time_out()
+    public async Task An_unused_queue_does_not_wait_for_the_time_out_and_reports_nothing()
     {
-        var sink = new GatedSink();
-        var result = NewBuilder(sink).WithFastAsyncSink().BuildAndCommit();
+        var notices = new ConcurrentQueue<RuntimeNotice>();
+        HeraldRuntimeMessages.OnNotice += notices.Enqueue;
+        try
+        {
+            var sink = new GatedSink();
+            var result = NewBuilder(sink).WithFastAsyncSink().BuildAndCommit();
 
-        await result.DisposeAsync().AsTask().CompletesWithin(
-            FastPathAsyncSink.DefaultDrainTimeout - TimeSpan.FromSeconds(1), "there is nothing to drain");
+            await result.DisposeAsync().AsTask().CompletesWithin(
+                FastPathAsyncSink.DefaultDrainTimeout - TimeSpan.FromSeconds(1), "there is nothing to drain");
 
-        sink.DeliveredWhenDisposed.Should().Be(0);
+            sink.DeliveredWhenDisposed.Should().Be(0);
+            // Parallel tests publish here too, and none of them drains an unused queue.
+            notices.Should().NotContain(n => n.Message.StartsWith("Async sink shutdown: 0 queued", StringComparison.Ordinal));
+        }
+        finally { HeraldRuntimeMessages.OnNotice -= notices.Enqueue; }
     }
 
     [Fact]
