@@ -96,4 +96,10 @@ public readonly struct PipelineStepApplyContext
 
     /// <summary>Level registry — needed by handlers that wrap a level-aware decorator.</summary>
     public ILogLevelRegistry LevelRegistry { get; }
+
+    /// <summary>
+    /// The level decision the flight recorder makes in place of the filtering
+    /// step, or <c>null</c> when the filtering step keeps it.
+    /// </summary>
+    internal FlightRecorderLevelGate? RecorderLevelGate { get; init; }
 }

@@ -19,7 +19,7 @@ automatically. AOT-clean. Trim-safe. The full surface — the Serilog
 compatibility layer and the zero-allocation typed path alike — ships on
 all three TFMs with no feature gap between them.
 
-## Status — v0.13.0
+## Status — v0.14.0
 
 Herald.OSS is the canonical Apache 2.0 upstream that the rest of the
 Herald ecosystem absorbs from.
@@ -222,9 +222,7 @@ opt into a single-lane interceptor via
 `<HeraldNamingPolicyAssertion>Default</HeraldNamingPolicyAssertion>`
 for an additional ~4 ns per emit.
 
-Each release lands here first; the commercial Herald.Core
-distribution picks up the changes and layers edition-gated extensions
-on top. [`FORK_SCOPE.md`](FORK_SCOPE.md) is the authoritative inventory
+Each release lands here first. [`FORK_SCOPE.md`](FORK_SCOPE.md) is the authoritative inventory
 of what does and does not ship in OSS.
 
 ## What ships in Herald.OSS
@@ -296,8 +294,7 @@ Notable surfaces in the public SDK:
   `AuthorizationDecision`, `OnAuthorizationDenied`,
   `DefaultAuthorizerFactory`, `LicenseStatusProvider`,
   `FileSinkPathResolver`, and the `RejectUnconfinedFileSinkPaths`
-  strict-mode guard. Ships in OSS at the source level; the upstream
-  Herald.Core gates it behind Pro.
+  strict-mode guard.
 - **Diagnostics channel** — `HeraldRuntimeMessages` /
   `HeraldRuntimeMessagesInstance`, `RuntimeNotice`, `NoticeSeverity`,
   `BoundedNoticeBuffer<T>`, `DiagnosticLogFailureSink`. Framework
@@ -305,8 +302,10 @@ Notable surfaces in the public SDK:
 - **OTLP receivers** — JSON and protobuf decoders under
   `Addons/OtlpSinks/`. Destination OTLP sinks ship separately under
   `Herald.Sinks.Otlp`.
-- **Flight recorder** — `FlightRecorderLogger` and
-  `CrashSafeRingBuffer` for trigger-level drain on crash.
+- **Flight recorder** — `WithFlightRecorder()` holds the last 200
+  events below your minimum level and writes them out when an error
+  arrives. Held events are built in full, so each one allocates.
+  `CrashSafeRingBuffer` is the separate crash-dump buffer.
 - **MEL adapter** — `HeraldLoggerProvider` exposes Herald as a
   `Microsoft.Extensions.Logging.ILoggerProvider`.
 - **Multi-tenant routing** — `HeraldTenant`, `HeraldTenantScope`,
@@ -397,7 +396,7 @@ dotnet add package Herald.OSS
 Or pin the version in your project file:
 
 ```xml
-<PackageReference Include="Herald.OSS" Version="0.13.0" />
+<PackageReference Include="Herald.OSS" Version="0.14.0" />
 ```
 
 ## Quick example
@@ -513,17 +512,12 @@ have a reason to manage the drain yourself.
 
 Herald.OSS is the spine — the structured-event engine every other
 Herald package attaches to. Ingestion shells, analytics overlays,
-compliance frameworks, commercial editions, sinks: each one builds
+sinks: each one builds
 on the same kernel and pipeline. None of them reimplements the data
 path.
 
 ```
 Herald.OSS (Apache 2.0, this repo)  ←  the structured-logging spine
-    │
-    ├──► Commercial editions (license-gated)
-    │       • Herald.Pro         — resilience decorators
-    │       • Herald.Enterprise  — WAL + audit chain
-    │       • Herald.Compliance  — HIPAA / SOC 2 / EU AI Act overlays
     │
     ├──► Host shells (Apache 2.0)
     │       • Herald.Lean        — headless, config-driven
@@ -545,12 +539,6 @@ the MMPWorks vendor prefix. Reference the one you need
 `MMP.Herald.Sinks.Otlp`, and the rest) and call its
 `RegisterAll` on the sink-provider registry. The
 `<Vendor>.Herald.Sinks.*` shape is open for third-party sinks too.
-
-Feature work that doesn't depend on edition machinery lands in
-Herald.OSS first; the commercial layer absorbs it. Edition-gated work
-lands directly in the commercial layer. The OSS repo and the
-commercial repos move forward together — neither is a frozen snapshot
-of the other.
 
 ## Contributing
 

@@ -460,6 +460,8 @@ public sealed class HotReloadableLoggingBootstrap : IDisposable
         if (diff is null || !diff.IsLevelOnly) return false;
         if (_currentGlobalSwitch is null) return false;
         if (newConfig.PipelinePolicy.DynamicLevelPolicy is null) return false;
+        // The recorder derives its own levels from the minimum, so it needs a rebuild.
+        if (newConfig.PipelinePolicy.FlightRecorderPolicy is not null) return false;
 
         var newMin = newConfig.PipelinePolicy.DynamicLevelPolicy.GlobalLevelSwitch.MinimumLevel;
         _currentGlobalSwitch.MinimumLevel = newMin;
@@ -550,6 +552,7 @@ public sealed class HotReloadableLoggingBootstrap : IDisposable
         // SwappableLogger's swap and events land in an orphaned routing
         // graph that no subscriber reads from.
         _structuredLogger?.SwapKernel(result.Logger.KernelOrNull);
+        _structuredLogger?.AdoptEntryGateFrom(result.Logger);
 
         ReinstallFastPathCompanions(jsonConfig, runtimeBootstrap.LevelRegistry, reloadAccessor);
         ReinstallNamingPolicy(jsonConfig);
