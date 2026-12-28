@@ -14,6 +14,9 @@
 //        overloads). Forgetting it on a single overload reintroduces
 //        the bug for callers at that boundary. Shipping 80 hand-written
 //        methods makes drift inevitable.
+//        C# 12 ignores that attribute. The NameParameterGuard parameter
+//        between the values and the name parameters covers C# 12: a string
+//        value cannot convert to it, so a lower arity does not apply.
 //     2. The arity → LogPropertyBuffer mapping (1→Buffer1, 2→Buffer2,
 //        3-4→Buffer4, 5-8→Buffer8, 9-16→Buffer16) needs the same switch
 //        in every dispatcher. Keeping it consistent across 16 entries
@@ -179,6 +182,7 @@ public sealed class TypedArgsOverloadGenerator : IIncrementalGenerator
         }
         sb.AppendLine("        string template,");
         sb.Append("        ").Append(argsDecl).AppendLine(",");
+        sb.Append("        ").Append(GeneratorArityHelpers.NameGuardParameter).AppendLine(",");
         for (var i = 1; i <= arity; i++)
         {
             sb.Append("        [CallerArgumentExpression(\"arg").Append(i).Append("\")] string? name").Append(i).Append(" = null");

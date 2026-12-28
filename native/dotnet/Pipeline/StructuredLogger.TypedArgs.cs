@@ -11,6 +11,9 @@
 //     Forgetting it on a single one reintroduces the silent-2-prop-instead-
 //     of-4 bug at that boundary. A generator applies the attribute by
 //     construction; hand-rolling 80 methods makes drift inevitable.
+//   - C# 12 ignores that attribute. A NameParameterGuard parameter between
+//     the values and the name parameters gives C# 12 callers the correct
+//     overload. The generator adds it to every overload.
 //   - The arity → InlineArray-buffer mapping (1→Buffer1, 2→Buffer2,
 //     3-4→Buffer4, 5-8→Buffer8, 9-16→Buffer16) lives in one place rather
 //     than being repeated across 16 dispatchers.

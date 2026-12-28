@@ -33,10 +33,11 @@
 //     of whether the calling project's target framework includes it in
 //     the BCL. Tagging the Herald methods is enough.
 //   - Runtime-side: nothing reads this attribute at runtime; it's a pure
-//     compile-time hint. Net8 callers using a net8 SDK (C# 12) ignore the
-//     attribute and still hit the overload-resolution bug — those callers
-//     can either upgrade SDK or use named arguments at the call site as
-//     the workaround.
+//     compile-time hint.
+//   - C# 12 callers: a C# 12 compiler ignores the attribute. On
+//     `StructuredLogger`, the `NameParameterGuard` parameter gives those
+//     callers the correct overload. The typed Serilog-compat overloads have
+//     no guard; analyzer HRLD0003 warns there.
 
 #if !NET9_0_OR_GREATER
 

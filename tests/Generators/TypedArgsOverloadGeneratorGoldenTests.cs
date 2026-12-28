@@ -64,6 +64,11 @@ public sealed class TypedArgsOverloadGeneratorGoldenTests
         text.Should().Contain("OverloadResolutionPriority",
             "every typed-args overload must carry [OverloadResolutionPriority] to defeat C#'s fewer-omitted-args tiebreaker");
 
+        // 5 levels x 16 arities x 2 forms. One overload without the guard is
+        // enough to lose a trailing string value for a C# 12 caller.
+        System.Text.RegularExpressions.Regex.Matches(text, "NameParameterGuard nameGuard = default,")
+            .Count.Should().Be(160, "every typed-args overload must carry the name-parameter guard");
+
         // Task 4: Verbose + Debug + Information + Warning + Error must each surface.
         // (Renamed from Trace/Info/Warn in the Serilog-compat rename wave.)
         foreach (var level in new[] { "Verbose", "Debug", "Information", "Warning", "Error" })

@@ -390,11 +390,12 @@ public sealed class InterceptorGenerator : IIncrementalGenerator
         if (templateParamIndex >= parameters.Length) return null;
         if (parameters[templateParamIndex].Type.SpecialType != SpecialType.System_String) return null;
 
-        // Trailing CAE parameters: one per typed slot. The method must have
-        // 2 + 2*N parameters (or 1 + 2*N for category-less). Anything else
-        // means this isn't the typed-args overload we recognize.
+        // After the template: N values, one NameParameterGuard, N CAE names.
+        // The method must have 3 + 2*N parameters (or 2 + 2*N for
+        // category-less). Anything else means this isn't the typed-args
+        // overload we recognize.
         var arity = methodSymbol.TypeArguments.Length;
-        var expectedParamCount = templateParamIndex + 1 + 2 * arity;
+        var expectedParamCount = templateParamIndex + 1 + arity + 1 + arity;
         if (parameters.Length != expectedParamCount) return null;
 
         // Resolve the call-site source position FROM THE ARGUMENT, not from
@@ -596,6 +597,7 @@ public sealed class InterceptorGenerator : IIncrementalGenerator
             sb.Append(",").AppendLine();
             sb.Append("            T").Append(i + 1).Append(" arg").Append(i + 1);
         }
+        EmitNameGuardParameter(sb);
         // Trailing CAE parameters mirror the intercepted method so the
         // interceptor signature is binding-equivalent. We never read them
         // (the literals are baked) but they must be present.
@@ -678,6 +680,7 @@ public sealed class InterceptorGenerator : IIncrementalGenerator
     //   public static void Intercepted_<id><T1, T2, T3, T4>(
     //       this StructuredLogger logger, LogCategory category, string template,
     //       T1 arg1, T2 arg2, T3 arg3, T4 arg4,
+    //       NameParameterGuard nameGuard = default,
     //       [CAE("arg1")] string? name1 = null, ... etc)
     //   {
     //       if (!logger.IsInfoAcceptable) return;
@@ -721,6 +724,7 @@ public sealed class InterceptorGenerator : IIncrementalGenerator
             sb.Append(",").AppendLine();
             sb.Append("            T").Append(i + 1).Append(" arg").Append(i + 1);
         }
+        EmitNameGuardParameter(sb);
         // Trailing CAE parameters: present for binding-equivalence with the
         // intercepted typed-args overload. Unread under assertion (the
         // literal names are baked above).
@@ -770,6 +774,14 @@ public sealed class InterceptorGenerator : IIncrementalGenerator
         }
 
         sb.AppendLine("        }");
+    }
+
+    // The guard sits between the values and the CAE names in the intercepted
+    // overload. The interceptor never reads it.
+    private static void EmitNameGuardParameter(StringBuilder sb)
+    {
+        sb.Append(",").AppendLine();
+        sb.Append("            ").Append(GeneratorArityHelpers.NameGuardParameter);
     }
 
     // Generic-type-parameter list shared by dispatcher + lane methods.
