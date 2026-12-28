@@ -49,7 +49,8 @@ this project adheres to [Semantic Versioning](https://semver.org/).
   its line too.
 - **Closing a logger that uses `WithFastAsyncSink()` now waits for the queue.**
   Lines still in the queue were lost when the sinks closed. The wait stops after
-  5 seconds.
+  5 seconds, and lines still in the queue then are lost. This can happen when
+  the sink is slow, or when every thread-pool worker is busy for that long.
 - `WithFastAsyncSink()` together with `WithFlightRecorder()` wrote debug lines at
   once. The recorder now holds them.
 

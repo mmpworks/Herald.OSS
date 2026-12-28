@@ -323,14 +323,24 @@ public sealed class FlightRecorderMemoryTests
         const int threads = 8, perThread = 20_000;
         var (log, sink) = Build(size: threads * perThread, keep: true);
 
-        Parallel.For(0, threads, t =>
+        // Own threads, never pool workers: this runs for seconds, and the tests
+        // beside it need the pool to empty their queues before a close gives up.
+        Exception? failure = null;
+        var writers = Enumerable.Range(0, threads).Select(t => new Thread(() =>
         {
-            for (var i = 0; i < perThread; i++)
+            try
             {
-                log.Debug(LogCategory.App, "{T}-{I}", t, i);
-                if (i % 1000 == 999) log.Error(LogCategory.App, "boom");
+                for (var i = 0; i < perThread; i++)
+                {
+                    log.Debug(LogCategory.App, "{T}-{I}", t, i);
+                    if (i % 1000 == 999) log.Error(LogCategory.App, "boom");
+                }
             }
-        });
+            catch (Exception exception) { Volatile.Write(ref failure, exception); }
+        })).ToArray();
+        foreach (var writer in writers) writer.Start();
+        foreach (var writer in writers) writer.Join();
+        Assert.Null(failure);
         log.Error(LogCategory.App, "boom");
 
         var held = sink.Lines.Where(l => l != "boom").ToArray();
