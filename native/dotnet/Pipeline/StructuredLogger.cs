@@ -189,6 +189,9 @@ public sealed partial class StructuredLogger : ILogger, IComponentMetadata, IInt
     // docs/design/announcement-channel-per-host-routing.md.
     private readonly HeraldRuntimeMessagesInstance _runtimeMessages;
 
+    /// <summary>The host channel this logger publishes framework notices on.</summary>
+    internal HeraldRuntimeMessagesInstance RuntimeMessages => _runtimeMessages;
+
     /// <summary>
     /// The inner pipeline. Used by CreateHotPathLogger() to bypass StructuredLogger's
     /// template parsing and enrichment while sharing the same sink chain.
@@ -1390,24 +1393,20 @@ public sealed partial class StructuredLogger : ILogger, IComponentMetadata, IInt
     // Optional kernel-aware async sink wrapper. Installed by
     // QuickLogBuilder.WithFastAsyncSink — it wraps the routed-sinks
     // composite, pulls events off-thread, and forwards them to the inner
-    // composite without blocking the caller. Tracked here so hot-reload
-    // can find the active instance and drain it before installing the
-    // replacement.
-    private FastPathAsyncSink? _fastAsyncSink;
+    // composite without blocking the caller. The slot also tracks the
+    // instances a hot reload replaced, so dispose can drain them. Created
+    // on first use: every ForContext child is a StructuredLogger, and only
+    // the root logger of a pipeline owns an async sink.
+    private FastPathAsyncSinkSlot? _fastAsyncSinkSlot;
 
-    /// <summary>
-    /// Atomically install or clear the fast-path async sink wrapper.
-    /// Returns the previously-installed instance (or null) so the caller
-    /// can drain + dispose it as part of a swap. Hot-reload uses the
-    /// returned reference to retire the prior wrapper after the new one
-    /// is wired into the kernel.
-    /// </summary>
-    internal FastPathAsyncSink? InstallFastPathAsyncSink(FastPathAsyncSink? sink) =>
-        System.Threading.Interlocked.Exchange(ref _fastAsyncSink, sink);
+    /// <summary>The slot that installs, retires and drains the fast-path async sink.</summary>
+    internal FastPathAsyncSinkSlot FastPathAsyncSinkSlot =>
+        System.Threading.LazyInitializer.EnsureInitialized(
+            ref _fastAsyncSinkSlot, () => new FastPathAsyncSinkSlot(_kernelHolder));
 
     /// <summary>Read the active fast-path async sink wrapper. Volatile-read.</summary>
     internal FastPathAsyncSink? FastPathAsyncSinkOrNull =>
-        System.Threading.Volatile.Read(ref _fastAsyncSink);
+        System.Threading.Volatile.Read(ref _fastAsyncSinkSlot)?.Current;
 
     /// <summary>
     /// Drop check for the dynamic level. Folds away when no resolver is

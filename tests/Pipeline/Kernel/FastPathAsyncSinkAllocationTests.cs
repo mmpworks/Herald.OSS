@@ -31,9 +31,9 @@ namespace MMP.Herald.OSS.Tests.Pipeline.Kernel;
 ///
 /// <para>
 /// Two costs are outside these tests. A sink without the kernel interface gets a
-/// heap event by design. And the drain allocates when it runs out of events and
-/// goes back to waiting; the probe keeps the queue non-empty, so 0 here means
-/// 0 per event while events are queued, not 0 for a logger that is mostly idle.
+/// heap event by design. And the probe keeps the queue non-empty, so the cost of
+/// a drain that sleeps between events is not in these numbers;
+/// <see cref="FastPathAsyncSinkWakeAllocationTests"/> pins that one.
 /// </para>
 /// </summary>
 public sealed class FastPathAsyncSinkAllocationTests

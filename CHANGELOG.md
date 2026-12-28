@@ -8,6 +8,19 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **Dispose of a `WithFastAsyncSink` pipeline is a shutdown with a defined
+  contract.** An event logged while the queue drains is dropped and counted. An
+  event logged after dispose reaches the sinks on the caller's thread only when
+  every queue drained, and an audit sink failure there throws to the caller.
+  After a drain that timed out, later events are dropped and the first one
+  writes one line to the failure sink. `AsyncResource.DisposeAsync()` is not a
+  flush: the queue stays closed. The five-second limit covers the drain only, so
+  a sink whose own `Dispose` blocks is outside it. The first dispose of a used
+  queue writes one line with the events queued, delivered, failed, dropped by a
+  full queue, dropped during the drain and abandoned at the time-out. The line
+  goes to the failure sink when events were lost, and to `HeraldRuntimeMessages`
+  as an `Info` notice when none were. Pinned by `FastAsyncSinkDisposalReportTests`.
+
 - **On the async route, the inner kernel sink now receives typed-call properties
   in `LogEventBuffer.CompactProperties`, as on the sync route.** Before, it
   received them in `Properties`.
@@ -92,18 +105,35 @@ this project adheres to [Semantic Versioning](https://semver.org/).
   no such work reaches the pipeline as the same instance. An event that your code
   gives to `PipelineBridge.Log` gets the same treatment, with or without that
   setting.
+- **Disposing a pipeline built with `WithFastAsyncSink` no longer loses its
+  queued events.** `AsyncResource` was null for this sink, so dispose released
+  the sinks at once and the queue died with the process. `QuickLogResult.DisposeAsync`,
+  the adapters' dispose and a direct dispose of `AsyncResource` now drain the
+  queue first and dispose the sinks after it. A stuck sink ends the wait after
+  the existing five-second drain time-out. `AsyncResource` is now also set on
+  every hot-reload pipeline, because a reload can add the async sink. Dispose
+  also drains the queues that earlier hot reloads replaced or removed; those
+  events were lost before. A reload that arrives after dispose started applies
+  without an async queue. Pinned by `FastAsyncSinkDisposalTests` and
+  `FastAsyncSinkReloadDisposalTests`.
+
 - **The async sink no longer boxes numbers at the handoff.** `FastPathAsyncSink`
   (`WithFastAsyncSink`) boxed each number on the calling thread: 24 bytes for
   `int`, `long`, `double`, `bool`, `DateTime` and `TimeSpan`, and 32 bytes for
   `Guid`, `decimal` and `DateTimeOffset`. It did this also for an event that the
   full queue dropped. A warm sink with a kernel inner sink now allocates 0 bytes
   on both threads for an event of up to 16 properties.
+- **The async sink no longer allocates when its drain wakes up.** Each time
+  `FastPathAsyncSink` ran out of events and waited for the next one, it
+  allocated 104 bytes on .NET 8 and .NET 9 and 96 bytes on .NET 10. An
+  application that logs a few lines at a time paid this on almost every line.
 - **`SafeCompositeLogger` no longer allocates an enumerator on its kernel
   path.** The enumerator cost 40 bytes for each event.
 - **The queue now carries a reference to a reused envelope.** Each sink keeps as
   many spare envelopes as its deepest queue has needed, at most the queue
   capacity. One envelope is about 0.5 KB for up to 8 properties and about
   1.5 KB at 16 properties with both property shapes in use.
+
 
 ## [0.14.1] — 2026-12-28
 
