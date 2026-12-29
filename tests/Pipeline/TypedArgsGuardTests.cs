@@ -166,12 +166,9 @@ public sealed class TypedArgsGuardTests
 
         logger.Information(LogCategory.App, "{A} {B}", default, default);
 
-#if NET9_0_OR_GREATER
-        // The call binds to the overload that takes LogProperty values.
+        // The call binds to the overload that takes LogProperty values. The
+        // net8.0 build has that overload since 0.14.2.
         sink.Captured.Single().Message.Should().Be("[Template error: ArgumentNullException] {A} {B}");
-#else
-        sink.Captured.Single().Message.Should().Be("{A} {B}");
-#endif
     }
 
     [Fact]
@@ -188,20 +185,16 @@ public sealed class TypedArgsGuardTests
     }
 
     [Fact]
-    public void Single_LogProperty_is_a_property_where_the_span_overload_exists()
+    public void Single_LogProperty_after_a_category_is_a_property()
     {
         var (logger, sink) = BuildPipeline();
         var property = new LogProperty("k", 1);
 
         logger.Information(LogCategory.App, "t", property);
 
-#if NET9_0_OR_GREATER
+        // net9.0 and later bind to the span overload. The net8.0 build binds to
+        // the array overload that 0.14.2 added.
         PropertiesOf(sink).Should().Equal(("k", (object?)1));
-#else
-        // The net8.0 build has no span overload, so the call is a typed call
-        // with one value. This is older than the guard.
-        PropertiesOf(sink).Should().Equal(("Property", (object?)property));
-#endif
     }
 
     private static IEnumerable<(string, object?)> PropertiesOf(CapturingBridge sink) =>

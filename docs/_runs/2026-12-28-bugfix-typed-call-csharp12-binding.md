@@ -73,3 +73,11 @@ A build-time diagnostic at the call site. The compiler knows which overload it s
 ## Not checked
 
 BenchmarkDotNet before and after. The reviewer's 1,000,000-run probe on the last fix (only the timing test ran). The search of the lookup without a value count does one lookup for each value count up to the widest stored; no production code calls it. F# and Visual Basic callers. Interceptors with the real .NET 8 SDK. A review by a second model vendor.
+
+## Merge of main at 0.14.2 (2026-12-28)
+
+1. Conflict: `CHANGELOG.md` only. Both blocks are kept.
+2. Two tests in `tests/Pipeline/TypedArgsGuardTests.cs` failed on net8.0 after the merge and passed on net9.0 and net10.0. Cause: 0.14.2 added `params LogProperty[]` overloads after a `LogCategory` for the net8.0 build. A call such as `Information(LogCategory.App, "t", property)` now binds to that overload on net8.0, as it does on net9.0.
+3. Change: the two tests lose their net8.0 branch and expect one result on each target framework. One test has a new name, `Single_LogProperty_after_a_category_is_a_property`. No production file changed.
+4. Intent source for the test change: the 0.14.2 Security entry in `CHANGELOG.md` (a `LogProperty` after a category keeps its visibility tag on .NET 8). The earlier net8.0 result was a known limit that the tests recorded. It was not a contract.
+5. Full suite after the change: see the pull request.

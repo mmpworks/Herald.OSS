@@ -77,9 +77,10 @@ this project adheres to [Semantic Versioning](https://semver.org/).
     null counts as `null`. A call with six or more values is logged, apart from
     the untyped `default` values described under "Known gap" below.
 
-    On .NET 9 and later, two or more values that are all an untyped `default`
-    bind to the overload that takes `LogProperty` values instead. The message is
-    then `[Template error: ArgumentNullException]` and the template.
+    Two or more values that are all an untyped `default` bind to the overload
+    that takes `LogProperty` values instead. The message is then
+    `[Template error: ArgumentNullException]` and the template. A .NET 8 build
+    does this since 0.14.2, which added that overload for .NET 8.
 
     These calls did the same in earlier versions. To log the values, name them:
     `arg1: null, arg2: null`. The other way is to give the first value and every
