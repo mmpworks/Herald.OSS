@@ -19,12 +19,25 @@ automatically. AOT-clean. Trim-safe. The full surface — the Serilog
 compatibility layer and the zero-allocation typed path alike — ships on
 all three TFMs with no feature gap between them.
 
-## Status — v0.14.2
+## Status — v0.15.0
 
 Herald.OSS is the canonical Apache 2.0 upstream that the rest of the
 Herald ecosystem absorbs from.
 
-v0.14.2 is a **security and reliability** release. Upgrade if you use
+v0.15.0 is a **reliability** release with one breaking change. **Rebuild every
+program and library that calls `StructuredLogger` methods such as
+`Information("...", value)`.** Without a rebuild, such a call throws
+`MissingMethodException`.
+
+- Closing the logger now waits for the HTTP sink and other sinks that send in
+  the background. In 0.14.2 and earlier, a program that closed the logger and
+  exited at once lost the last group of lines.
+- Log calls compiled with C# 12, the .NET 8 default, no longer lose a trailing
+  text value.
+
+Details in the [CHANGELOG](CHANGELOG.md).
+
+v0.14.2 was a **security and reliability** release. Upgrade if you use
 `Destructure<T>`, `WithDestructuringPolicy` or
 `LogPropertyVisibility.PiiSensitive` to hide data. In 0.14.1 and earlier, a
 rule did not cover every output, and a tagged value still showed in message
@@ -410,7 +423,7 @@ dotnet add package Herald.OSS
 Or pin the version in your project file:
 
 ```xml
-<PackageReference Include="Herald.OSS" Version="0.14.2" />
+<PackageReference Include="Herald.OSS" Version="0.15.0" />
 ```
 
 ## Quick example

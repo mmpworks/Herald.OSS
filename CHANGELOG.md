@@ -6,6 +6,8 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.15.0] — 2026-12-28
+
 ### Breaking
 
 - **The typed `StructuredLogger` overloads have a new signature. Recompile
@@ -19,9 +21,6 @@ this project adheres to [Semantic Versioning](https://semver.org/).
     a method that makes a typed call runs.
   - What to do: rebuild the assembly. For a library, use a build made against
     this version.
-  - For the release: this change breaks binary compatibility. It must ship
-    under a new package version, after 0.14.2. The project file still says
-    0.14.2.
   - Binds to a different overload with no error, on every C# version: a
     dictionary followed by an untyped `null` in the form with a category, such
     as `Information(LogCategory.App, "t", dictionary, null)`. Earlier versions
@@ -89,6 +88,18 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **Closing the logger now waits for sinks that send in the background.** In
+  0.14.2 and earlier, a program that closed the logger and exited at once lost
+  the last group of lines from the HTTP sink and any other sink with only an
+  async close. Herald wraps each sink, and the wrapper did not pass that close
+  on. The close now goes through the level filter and the metrics wrapper too,
+  so a file sink with its own minimum level also closes.
+- **A sink that never finishes cannot hang the close.** Herald waits 10 seconds
+  for such sinks, side by side, and reports a time-out to the failure sink.
+- **After a hot reload, the final close reaches the live pipeline.** Before, it
+  closed the old pipeline again and left the new one open. Old async sinks now
+  close after a reload, so a custom provider must return a new sink for each
+  `CreateSink` call. Pinned by `AsyncSinkCloseThroughWrappersTests`.
 - **A trailing string value is no longer lost when the caller compiles with
   C# 12.** C# 12 is the default for a .NET 8 project. `Information("{A} {B}",
   "a", "b")` bound to the one-value overload, and `"b"` became the property

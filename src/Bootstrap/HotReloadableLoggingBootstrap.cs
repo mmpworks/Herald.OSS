@@ -636,6 +636,9 @@ public sealed class HotReloadableLoggingBootstrap : IDisposable
             var newSinks = newComposite.Children;
             ReinstallRedaction(jsonConfig);
             var oldSinks = existingComposite.SwapChildren(newSinks);
+            // The live pipeline owns the new sinks now. Without this, disposing
+            // the unused new pipeline below would close them while in use.
+            newComposite.SwapChildren([]);
 
             // Swap the kernel so kernel-eligible callers also see new sinks.
             // The new pipeline's structured logger built a kernel against
@@ -683,6 +686,20 @@ public sealed class HotReloadableLoggingBootstrap : IDisposable
         }
     }
 
+    /// <summary>Closes the pipeline that is live at the moment of the close.</summary>
+    internal IAsyncDisposable LiveResource => new LivePipelineCloser(this);
+
+    private sealed class LivePipelineCloser(HotReloadableLoggingBootstrap owner) : IAsyncDisposable
+    {
+        public async ValueTask DisposeAsync()
+        {
+            if (Volatile.Read(ref owner._currentAsyncResource) is { } resource)
+            {
+                await resource.DisposeAsync().ConfigureAwait(false);
+            }
+        }
+    }
+
     // Schedule each old sink writer for disposal through the janitor so a
     // stuck shutdown surfaces as telemetry instead of a leaked file
     // handle or socket. Sinks that are neither IAsyncDisposable nor
@@ -690,18 +707,16 @@ public sealed class HotReloadableLoggingBootstrap : IDisposable
     // release.
     private void DisposeOldSinks(IReadOnlyList<ILogger> oldSinks)
     {
-        foreach (var sink in oldSinks)
+        foreach (var sink in SinkClosing.Owners(oldSinks))
         {
-            switch (sink)
+            if (SinkClosing.AsyncClose(sink) is { } asyncClose)
             {
-                case IAsyncDisposable asyncDisposable:
-                    _janitor.Schedule(asyncDisposable);
-                    break;
-                case IDisposable syncDisposable:
-                    try { syncDisposable.Dispose(); }
-                    catch (Exception ex) { _janitor.Report(ex, "OldSinkDisposalFailed"); }
-                    break;
+                _janitor.Schedule(asyncClose);
+                continue;
             }
+
+            try { (sink as IDisposable)?.Dispose(); }
+            catch (Exception ex) { _janitor.Report(ex, "OldSinkDisposalFailed"); }
         }
     }
 

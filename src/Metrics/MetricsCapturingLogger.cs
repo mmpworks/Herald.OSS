@@ -12,8 +12,10 @@ namespace MMP.Herald.Metrics;
 /// Transparent: re-throws on failure so audit and retry behavior are not broken.
 /// Placed as the outermost wrapper to capture total latency of the full decorated chain.
 /// </summary>
-public sealed class MetricsCapturingLogger : ILogger
+public sealed class MetricsCapturingLogger : ILogger, Pipeline.ISinkWrapper
 {
+    ILogger Pipeline.ISinkWrapper.WrappedSink => _inner;
+
     private readonly ILogger _inner;
     private readonly ILogMetricsCollector _collector;
 

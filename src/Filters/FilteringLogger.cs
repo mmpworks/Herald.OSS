@@ -16,8 +16,10 @@ namespace MMP.Herald.Filters;
 /// Immutable after construction. To change filters, mutate the QuickLogBuilder
 /// and call result.RebuildFrom(builder).
 /// </summary>
-public sealed class FilteringLogger : ILogger, Pipeline.IComponentMetadata, ISinkChainLevelIntrospection
+public sealed class FilteringLogger : ILogger, Pipeline.IComponentMetadata, ISinkChainLevelIntrospection, Pipeline.ISinkWrapper
 {
+    ILogger Pipeline.ISinkWrapper.WrappedSink => _next;
+
     private readonly ILogger _next;
     private readonly IReadOnlyList<ILogFilter> _filters;
     private readonly IPipelineDropSink _dropSink;

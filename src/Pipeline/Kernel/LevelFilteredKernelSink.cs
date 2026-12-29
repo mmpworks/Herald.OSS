@@ -12,8 +12,10 @@ namespace MMP.Herald.Pipeline.Kernel;
 /// the kernel can fan out directly without falling back to the decorator
 /// chain for level-based routes.
 /// </summary>
-public sealed class LevelFilteredKernelSink : ILogger, IKernelSink
+public sealed class LevelFilteredKernelSink : ILogger, IKernelSink, ISinkWrapper
 {
+    ILogger ISinkWrapper.WrappedSink => _innerLogger;
+
     private readonly IKernelSink _innerKernel;
     private readonly ILogger _innerLogger;
     private readonly ILogLevelRegistry _levelRegistry;

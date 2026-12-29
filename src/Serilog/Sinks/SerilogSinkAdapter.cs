@@ -2,6 +2,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
 using MMP.Herald.Configuration.Runtime;
 using MMP.Herald.Failures;
@@ -40,6 +41,7 @@ internal sealed class SerilogSinkAdapter : ILogSinkProvider
 
     // Sub-logger routes (WriteTo.Logger + WriteTo.Map). Each owns a child pipeline.
     private readonly List<ISubLoggerRoute> _routes = new();
+    private int _openLoggers;
 
     private readonly SerilogDestructuringApplicator? _applicator;
 
@@ -78,7 +80,20 @@ internal sealed class SerilogSinkAdapter : ILogSinkProvider
         LoggingRuntimeSinkDefinition definition,
         ILogLevelRegistry levelRegistry,
         ILogOutputTransformerRegistry transformerRegistry)
-        => new SerilogUserLogger(_writeSinks, _auditSinks, _routes, _applicator);
+    {
+        Interlocked.Increment(ref _openLoggers);
+        return new SerilogUserLogger(_writeSinks, _auditSinks, _routes, _applicator, CloseRoutesAsync);
+    }
+
+    // A hot reload builds a second logger over the same routes before it closes
+    // the first, so only the last logger to close may close the routes.
+    private async ValueTask CloseRoutesAsync()
+    {
+        if (Interlocked.Decrement(ref _openLoggers) > 0) return;
+
+        for (var i = 0; i < _routes.Count; i++)
+            await _routes[i].DisposeAsync().ConfigureAwait(false);
+    }
 }
 
 /// <summary>
@@ -88,6 +103,8 @@ internal sealed class SerilogSinkAdapter : ILogSinkProvider
 /// </summary>
 internal sealed class SerilogUserLogger : MMP.Herald.ILogger, IAsyncDisposable
 {
+    private readonly Func<ValueTask>? _closeRoutes;
+    private int _closed;
     private readonly IReadOnlyList<ILogEventSink> _writeSinks;
     private readonly IReadOnlyList<ILogEventSink> _auditSinks;
     private readonly IReadOnlyList<ISubLoggerRoute> _routes;
@@ -97,8 +114,10 @@ internal sealed class SerilogUserLogger : MMP.Herald.ILogger, IAsyncDisposable
         IReadOnlyList<ILogEventSink> writeSinks,
         IReadOnlyList<ILogEventSink> auditSinks,
         IReadOnlyList<ISubLoggerRoute> routes,
-        SerilogDestructuringApplicator? applicator)
+        SerilogDestructuringApplicator? applicator,
+        Func<ValueTask>? closeRoutes = null)
     {
+        _closeRoutes = closeRoutes;
         _writeSinks = writeSinks;
         _auditSinks = auditSinks;
         _routes = routes;
@@ -169,7 +188,8 @@ internal sealed class SerilogUserLogger : MMP.Herald.ILogger, IAsyncDisposable
         // Flush + release every sub-logger route's child pipeline. User
         // ILogEventSink instances are caller-owned (Serilog never disposes a
         // sink it did not construct), so they are not disposed here.
-        for (var i = 0; i < _routes.Count; i++)
-            await _routes[i].DisposeAsync().ConfigureAwait(false);
+        if (Interlocked.Exchange(ref _closed, 1) != 0 || _closeRoutes is null) return;
+
+        await _closeRoutes().ConfigureAwait(false);
     }
 }
