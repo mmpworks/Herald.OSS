@@ -11,6 +11,16 @@
 //     Forgetting it on a single one reintroduces the silent-2-prop-instead-
 //     of-4 bug at that boundary. A generator applies the attribute by
 //     construction; hand-rolling 80 methods makes drift inevitable.
+//   - C# 12 ignores that attribute. A NameParameterGuard parameter between
+//     the values and the name parameters gives C# 12 callers the correct
+//     overload. The generator adds it to every overload.
+//   - Each typed overload has an object fallback: the same method with
+//     `object?` values and priority -1. It takes a null that has no type,
+//     either a bare `null` or a `dynamic` value that is null at run time. On
+//     C# 12 a call whose values all have the static type `object` also binds
+//     to it. With a category, values that fit the overload with `context`
+//     and `properties` bind to that overload and not to the fallback (see
+//     NameParameterGuard). 160 typed overloads and 160 fallbacks come from the generator.
 //   - The arity → InlineArray-buffer mapping (1→Buffer1, 2→Buffer2,
 //     3-4→Buffer4, 5-8→Buffer8, 9-16→Buffer16) lives in one place rather
 //     than being repeated across 16 dispatchers.

@@ -201,7 +201,8 @@ public sealed partial class StructuredLogger
     /// <summary>
     /// Cache-hit fast path used by the source-generated typed-args
     /// dispatchers. Returns the cached resolved-name array when the
-    /// (policy, template) pair has been resolved before; null otherwise.
+    /// template has been resolved before for this policy and this number of
+    /// values; null otherwise. The array has <paramref name="arity"/> names.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -213,11 +214,11 @@ public sealed partial class StructuredLogger
     /// cached <c>string[]</c> by reference.
     /// </para>
     /// </remarks>
-    internal string[]? TryGetCachedNames(string template)
+    internal string[]? TryGetCachedNames(string template, int arity)
     {
         EnsureAnnouncementFired();
         var policy = Volatile.Read(ref _namingPolicy) ?? PascalCasePolicy.Instance;
-        if (NameResolverCache.TryGetCached(policy, template, out var cached) && cached is not null)
+        if (NameResolverCache.TryGetCached(policy, template, arity, out var cached) && cached is not null)
         {
             // Plain ++ — these counters are drift-tolerant by design.
             // 32-bit reads/writes are atomic at the hardware level on every

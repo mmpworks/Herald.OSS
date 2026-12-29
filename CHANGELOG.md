@@ -6,6 +6,86 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.15.0] — 2026-12-28
+
+### Breaking
+
+- **The typed `StructuredLogger` overloads have a new signature. Recompile
+  every assembly that calls them.** This covers `Verbose`, `Debug`,
+  `Information`, `Warning` and `Error` with 1 to 16 values, with and without a
+  `LogCategory`. Each overload has one new optional parameter,
+  `NameParameterGuard nameGuard`, between the values and the name parameters.
+  - Who is affected: an assembly compiled against an earlier version that runs
+    against this one without a rebuild. This includes a library you reference
+    that calls these methods. The symptom is a `MissingMethodException` when
+    a method that makes a typed call runs.
+  - What to do: rebuild the assembly. For a library, use a build made against
+    this version.
+  - Binds to a different overload with no error, on every C# version: a
+    dictionary followed by an untyped `null` in the form with a category, such
+    as `Information(LogCategory.App, "t", dictionary, null)`. Earlier versions
+    logged the dictionary as a property. The call now binds to the overload
+    with `context` and `properties`, so the dictionary becomes the event
+    context and the event has no properties. To log the dictionary as a
+    property, remove the `null` or write `arg1: dictionary` without it.
+  - Compile errors. These call forms compiled before on at least one C#
+    version:
+    1. Explicit type arguments with a name passed by position, such as
+       `Information<string>("{A}", "a", "UserId")`. Write `name1: "UserId"`.
+    2. A 17th value that is a string, after 16 values. C# 13 and later used it
+       as a property name. C# 12 already gave error CS0121 when the values
+       before it were also strings. Log 16 values or fewer.
+    3. A method group converted to a delegate that lists the name parameters.
+       Use a lambda.
+    4. A typed call with a trailing string inside an expression tree
+       (`Expression<Action>`), compiled with C# 12. The error is CS0854, as on
+       C# 13 and later. Use a delegate.
+  - Not affected: other calls that pass typed values, and named arguments such
+    as `name1: "UserId"`.
+
+### Added
+
+- **A `null` without a type is logged as a value.** `StructuredLogger` has one
+  more overload for each typed overload, with `object?` values. An untyped
+  `null` and a `dynamic` value that is null at run time bind to it, except
+  after a `LogCategory` in the calls listed under "Not covered".
+  `Information("{A} {B}", "a", null)` logs `a null`. Earlier versions logged
+  `a {B}` and lost the value. A null in another position gave a compile error
+  or a `RuntimeBinderException`.
+  - Size: 160 more public methods. With all the typed-call changes listed here,
+    `Herald.OSS.dll` grows by 122,880 bytes: from 2,158,592 to 2,281,472 bytes
+    for net8.0, and from 2,214,912 to 2,337,792 bytes for net10.0. All four are
+    Release builds with SDK 10.0.405 and `ContinuousIntegrationBuild=true`.
+  - When the compiler selects it: on C# 13 and later, only when no other
+    overload applies. On C# 12, also when every value has the static type
+    `object`.
+  - Allocation: none for reference values. A value type is boxed. The call
+    `(1, null)` allocates 24 bytes.
+  - Interceptors: a call with a literal template is intercepted, as a typed
+    call is. A call with a `dynamic` argument is not, because its overload is
+    chosen at run time. A call with an explicit name is not.
+  - Not covered: after a `LogCategory`, the overload with `context` and
+    `properties` takes the call when all of these are true:
+    1. Value 1 is an untyped `null` or `default`.
+    2. Value 2, if present, is an untyped `null` or `default`.
+    3. Values 3 and 4, if present, are strings, `null` or `default`.
+    4. Value 5, if present, converts to `int`.
+
+    An example is `Information(LogCategory.App, "{A} {B}", null, null)`. The
+    event then has no values, and there is no warning. A `dynamic` value that is
+    null counts as `null`. A call with six or more values is logged, apart from
+    the untyped `default` values described under "Known gap" below.
+
+    Two or more values that are all an untyped `default` bind to the overload
+    that takes `LogProperty` values instead. The message is then
+    `[Template error: ArgumentNullException]` and the template. A .NET 8 build
+    does this since 0.14.2, which added that overload for .NET 8.
+
+    These calls did the same in earlier versions. To log the values, name them:
+    `arg1: null, arg2: null`. The other way is to give the first value and every
+    `default` a type: `(string?)null, default(string)`. A type on the first
+    value alone is not enough when an untyped `default` follows it.
+
 ### Fixed
 
 - **Closing the logger now waits for sinks that send in the background.** In
@@ -20,6 +100,50 @@ this project adheres to [Semantic Versioning](https://semver.org/).
   closed the old pipeline again and left the new one open. Old async sinks now
   close after a reload, so a custom provider must return a new sink for each
   `CreateSink` call. Pinned by `AsyncSinkCloseThroughWrappersTests`.
+- **A trailing string value is no longer lost when the caller compiles with
+  C# 12.** C# 12 is the default for a .NET 8 project. `Information("{A} {B}",
+  "a", "b")` bound to the one-value overload, and `"b"` became the property
+  name of `"a"`. The log line read `a {B}`, and the compiler gave no warning.
+  Longer calls could lose two values: `Information("{A} {B} {C} {D}", 1, "b",
+  "c", "d")` logged `1 b {C} {D}`. Three values with a trailing string could
+  give error CS0121 instead, for example `(1, 2, "c")`. **Logs written by an
+  assembly compiled with C# 12 may miss data.** C# 12 ignores
+  `[OverloadResolutionPriority]`, which selects the overload on C# 13 and
+  later. The new guard parameter accepts no string, so a call whose values all
+  have a type binds to the overload that takes every value on each C# version.
+  The attribute stays. The typed Serilog-compat overloads have no name
+  parameters and are unchanged. Pinned by `TypedArgsCSharp12BindingTests`.
+  Known gap: an untyped `default` or `new()` after the first value can convert
+  to the guard. That value is lost with no warning, and so is each `null` or
+  string after it. `Information("{A} {B} {C}", "a", default, "c")` logs only
+  `a`. For one `default` after typed values this is the earlier behaviour. The
+  other forms gave a compile error before, for example `("a", new())`,
+  `(null, default)`, `(default, default)`, `(null, new())` and
+  `("a", default, "c")`. Write the type, such as `default(string)`, or name the
+  values.
+- **A trailing `dynamic` string is no longer lost.** This affected every C#
+  version, because the run-time binder ignores `[OverloadResolutionPriority]`.
+  `Information("{A} {B}", 1, text)` with a `dynamic` string `text` logged
+  `1 {B}`. With three values it threw `RuntimeBinderException`, and with four it
+  could lose two values. Every value is now logged.
+- **A template used with two different numbers of values no longer throws.**
+  `Information(template, "one")` followed by `Information(template, "one",
+  "two")` with the same template threw `IndexOutOfRangeException`. The cache of
+  property names had one entry per naming policy and template, and the second
+  call read the one name of the first call. The number of values is now part of
+  the key. A cached call still does one lookup and allocates nothing. The first
+  call of a template that is not intercepted allocates 8 bytes more, once. A
+  template takes one of the 8,192 cache entries for each number of values.
+  `NameResolverCache.TryGetCached` has a new overload with the number of
+  values. The earlier overload stays and returns the entry with the most values.
+- **The interceptor no longer ignores a property name passed by position.** A
+  call with an argument after the values now stays on the run-time path, which
+  uses the name. A call with `name1:` already did.
+- **The interceptor names each value after its own parameter.** With named
+  arguments out of order, such as `arg2: city, arg1: user`, a template without
+  holes logged the two names swapped. A custom naming policy received `arg1`
+  instead of the argument text. A call with one `dynamic` value no longer gets
+  an interceptor.
 
 ## [0.14.2] — 2026-12-28
 
