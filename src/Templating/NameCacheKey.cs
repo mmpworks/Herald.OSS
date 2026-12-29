@@ -9,8 +9,9 @@ namespace MMP.Herald.Templating;
 
 /// <summary>
 /// Composite cache key for <see cref="NameResolverCache"/>. Carries the
-/// policy identity, the raw template string, and an optional discriminator
-/// reserved for future per-tenant / per-template overrides.
+/// policy identity, the raw template string, the number of values, and an
+/// optional discriminator reserved for future per-tenant / per-template
+/// overrides.
 ///
 /// <para>
 /// <b>Identity-keyed, not content-keyed.</b> Both <see cref="Policy"/> and
@@ -54,16 +55,24 @@ internal readonly struct NameCacheKey : IEquatable<NameCacheKey>
     public readonly string Template;
 
     /// <summary>
+    /// Number of values in the call. The cached array has one name per value,
+    /// so two calls that share a template and pass a different number of
+    /// values need two entries.
+    /// </summary>
+    public readonly int Arity;
+
+    /// <summary>
     /// Reserved for future per-tenant / per-template overrides. V1 always passes
     /// null. The dimension is present today so a tenant-aware override surface
     /// in V2 can land without a cache-key shape change.
     /// </summary>
     public readonly object? Discriminator;
 
-    public NameCacheKey(IPropertyNamingPolicy policy, string template, object? discriminator = null)
+    public NameCacheKey(IPropertyNamingPolicy policy, string template, int arity, object? discriminator = null)
     {
         Policy = policy;
         Template = template;
+        Arity = arity;
         Discriminator = discriminator;
     }
 
@@ -74,6 +83,7 @@ internal readonly struct NameCacheKey : IEquatable<NameCacheKey>
     public bool Equals(NameCacheKey other) =>
         ReferenceEquals(Policy, other.Policy)
         && ReferenceEquals(Template, other.Template)
+        && Arity == other.Arity
         && Equals(Discriminator, other.Discriminator);
 
     public override bool Equals(object? obj) => obj is NameCacheKey k && Equals(k);
@@ -81,5 +91,6 @@ internal readonly struct NameCacheKey : IEquatable<NameCacheKey>
     public override int GetHashCode() => HashCode.Combine(
         RuntimeHelpers.GetHashCode(Policy),
         RuntimeHelpers.GetHashCode(Template),
+        Arity,
         Discriminator);
 }

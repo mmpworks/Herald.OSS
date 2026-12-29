@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "pass": true,
+  "verified": "[suppressed: public repo]",
+  "blockers": [],
+  "reviewer": "one builder and reviewer sessions in seven rounds, all same-vendor models with fresh context (kernel-path rule: two reviewers)",
+  "branch": "fix/typed-call-binds-on-csharp-12",
+  "commit": "1398391",
+  "anchor": {
+    "commandRun": "native AOT publish (win-x64) of a test program with 70 call shapes; its output compared with the JIT run of the same program",
+    "outputTail": "[suppressed: public repo]"
+  },
+  "untestedScope": "No review by a model from another vendor. BenchmarkDotNet before and after not run. F# and Visual Basic callers not run. Interceptors with the real .NET 8 SDK not run. Linux and ARM64 not run. The last fix (1398391) was checked by its timing test only, with no independent re-review. Known gap added by this branch: an untyped default after the first value is lost with no warning.",
+  "notes": "[suppressed: public repo]",
+  "publicRedacted": true
+}

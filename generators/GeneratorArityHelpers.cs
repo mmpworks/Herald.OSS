@@ -27,4 +27,13 @@ internal static class GeneratorArityHelpers
         >= 9 and <= 16    => 16,
         _                 => 16,
     };
+
+    /// <summary>
+    /// The parameter between the values and the caller-name parameters of a typed
+    /// StructuredLogger overload. TypedArgsOverloadGenerator emits it and
+    /// InterceptorGenerator mirrors it, because an interceptor must have the same
+    /// parameter types as the method it intercepts.
+    /// </summary>
+    public const string NameGuardParameter =
+        "global::MMP.Herald.Pipeline.NameParameterGuard nameGuard = default";
 }

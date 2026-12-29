@@ -27,11 +27,14 @@ namespace MMP.Herald.Templating;
 /// </para>
 ///
 /// <para>
-/// <b>Cache key — policy identity + template + optional discriminator.</b>
+/// <b>Cache key — policy identity + template + number of values + optional
+/// discriminator.</b>
 /// The policy reference is the unique-identity carrier; two custom policies
 /// that both report <c>Id = "kebab"</c> are still distinct cache slots because
 /// their references differ. <c>Id</c> stays in the public surface for JSON
-/// round-trip and display only. The <c>Discriminator</c> slot is reserved
+/// round-trip and display only. A template used with one value and with two
+/// values takes two slots, because each array has one name per value. The
+/// <c>Discriminator</c> slot is reserved
 /// for future per-tenant / per-template overrides; V1 always passes null.
 /// </para>
 ///
@@ -56,6 +59,11 @@ public static class NameResolverCache
     public const int CapacityLimit = 8192;
 
     private static readonly ConcurrentDictionary<NameCacheKey, string[]> _entries = new();
+
+    // Largest number of values any entry was stored for. An insert raises it
+    // after the entry is stored, and Reset clears it before the entries. In
+    // that order, an entry that survives a concurrent Reset is still in range.
+    private static int _widestArity;
 
     private static int _onCapHitFired; // 0/1, set via Interlocked.Exchange.
 
@@ -94,11 +102,13 @@ public static class NameResolverCache
     public static event Action<string, string>? OnCapacityHit;
 
     /// <summary>
-    /// Cache-only lookup. Returns the cached resolved-name array when present,
-    /// <c>false</c> otherwise. Used by the typed-args generated dispatchers to
-    /// take a zero-allocation fast path on cache hit: the dispatcher only
-    /// constructs the params-array of caller-argument-expression names when
-    /// this method returns <c>false</c>.
+    /// Cache-only lookup for a template, whatever the number of values. When
+    /// the template is cached for more than one number of values, the result
+    /// is the array with the most names, so it is not shorter than the array
+    /// of an earlier call. Code that knows the number of values uses
+    /// <see cref="TryGetCached(IPropertyNamingPolicy,string,int,out string[])"/>,
+    /// which does one dictionary lookup; this overload does one per number of
+    /// values until it finds an entry.
     /// </summary>
     public static bool TryGetCached(
         IPropertyNamingPolicy policy,
@@ -108,18 +118,35 @@ public static class NameResolverCache
         if (policy is null) throw new ArgumentNullException(nameof(policy));
         if (template is null) throw new ArgumentNullException(nameof(template));
 
-        var key = new NameCacheKey(policy, template);
-        if (_entries.TryGetValue(key, out var result))
+        for (var arity = Volatile.Read(ref _widestArity); arity >= 0; arity--)
         {
-            cached = result;
-            return true;
+            if (TryGetCached(policy, template, arity, out cached)) return true;
         }
         cached = null;
         return false;
     }
 
     /// <summary>
-    /// Resolve property names for one (policy, template) pair. On cache hit
+    /// Cache-only lookup for a call with <paramref name="arity"/> values. On
+    /// a hit, <paramref name="cached"/> has one name per value. The generated
+    /// typed-args overloads call this first and build the array of argument
+    /// texts only when it returns <c>false</c>, so a hit allocates nothing.
+    /// </summary>
+    public static bool TryGetCached(
+        IPropertyNamingPolicy policy,
+        string template,
+        int arity,
+        out string[]? cached)
+    {
+        if (policy is null) throw new ArgumentNullException(nameof(policy));
+        if (template is null) throw new ArgumentNullException(nameof(template));
+
+        return _entries.TryGetValue(new NameCacheKey(policy, template, arity), out cached);
+    }
+
+    /// <summary>
+    /// Resolve property names for one template and number of values, one name
+    /// per entry in <paramref name="argExprs"/>. On cache hit
     /// returns the cached array by reference, zero allocation. On miss, parses
     /// the template, calls <see cref="IPropertyNamingPolicy.ResolveAll"/>,
     /// validates the result, freezes it into a Herald-owned array, and caches
@@ -152,7 +179,7 @@ public static class NameResolverCache
         if (policy is null) throw new ArgumentNullException(nameof(policy));
         if (template is null) throw new ArgumentNullException(nameof(template));
 
-        var key = new NameCacheKey(policy, template);
+        var key = new NameCacheKey(policy, template, argExprs.Length);
 
         if (_entries.TryGetValue(key, out var cached))
         {
@@ -202,7 +229,7 @@ public static class NameResolverCache
         if (policy is null) throw new ArgumentNullException(nameof(policy));
         if (template is null) throw new ArgumentNullException(nameof(template));
 
-        var key = new NameCacheKey(policy, template);
+        var key = new NameCacheKey(policy, template, argExprs.Length);
 
         if (_entries.TryGetValue(key, out var cached))
         {
@@ -257,7 +284,26 @@ public static class NameResolverCache
 
         // GetOrAdd handles the race where two threads miss simultaneously —
         // the loser's array is discarded, the winner's stays in the cache.
-        return _entries.GetOrAdd(key, resolved);
+        //
+        // The widest value count goes up BEFORE the entry is stored, so a
+        // reader that can see the entry also searches that far. It goes up
+        // again AFTER, for an insert that a concurrent Reset() crossed: Reset
+        // clears the count first and the entries second.
+        RaiseWidestArity(key.Arity);
+        var stored = _entries.GetOrAdd(key, resolved);
+        RaiseWidestArity(key.Arity);
+        return stored;
+    }
+
+    private static void RaiseWidestArity(int arity)
+    {
+        var widest = Volatile.Read(ref _widestArity);
+        while (arity > widest)
+        {
+            var seen = Interlocked.CompareExchange(ref _widestArity, arity, widest);
+            if (seen == widest) return;
+            widest = seen;
+        }
     }
 
     /// <summary>
@@ -266,6 +312,7 @@ public static class NameResolverCache
     /// </summary>
     public static void Reset()
     {
+        Volatile.Write(ref _widestArity, 0);
         _entries.Clear();
         Interlocked.Exchange(ref _onCapHitFired, 0);
         Interlocked.Exchange(ref _lastCapHitNoticeTicks, 0);
