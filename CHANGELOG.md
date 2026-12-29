@@ -6,6 +6,21 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Closing the logger now waits for sinks that send in the background.** In
+  0.14.2 and earlier, a program that closed the logger and exited at once lost
+  the last group of lines from the HTTP sink and any other sink with only an
+  async close. Herald wraps each sink, and the wrapper did not pass that close
+  on. The close now goes through the level filter and the metrics wrapper too,
+  so a file sink with its own minimum level also closes.
+- **A sink that never finishes cannot hang the close.** Herald waits 10 seconds
+  for such sinks, side by side, and reports a time-out to the failure sink.
+- **After a hot reload, the final close reaches the live pipeline.** Before, it
+  closed the old pipeline again and left the new one open. Old async sinks now
+  close after a reload, so a custom provider must return a new sink for each
+  `CreateSink` call. Pinned by `AsyncSinkCloseThroughWrappersTests`.
+
 ## [0.14.2] — 2026-12-28
 
 ### Security
