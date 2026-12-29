@@ -19,6 +19,8 @@ public sealed class DestructuringPolicyRegistry
 
     public static DestructuringPolicyRegistry Empty { get; } = new([]);
 
+    internal bool IsEmpty => _policies.Count == 0;
+
     public bool TryDestructure(object value, out string? result)
     {
         foreach (var policy in _policies)

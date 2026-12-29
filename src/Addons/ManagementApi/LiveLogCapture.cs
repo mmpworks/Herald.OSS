@@ -529,7 +529,7 @@ public sealed class LiveLogEntry
             });
             fragments.Add(new LiveLogFragment
             {
-                Text = prop.ResolvedValue?.ToString() ?? "null",
+                Text = ValueText.Of(prop.Name, prop.ResolvedValue),
                 Color = "light_gray"
             });
         }
@@ -558,7 +558,7 @@ public sealed class LiveLogEntry
             // Last write wins on duplicate names — same precedence the
             // template renderer uses, so what the operator sees in the
             // fragment column matches what they get from the lookup map.
-            propertyValues[prop.Name] = prop.Value?.ToString() ?? string.Empty;
+            propertyValues[prop.Name] = ValueText.Of(prop.Name, prop.Value, whenNull: string.Empty);
         }
 
         return new LiveLogEntry

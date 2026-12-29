@@ -135,11 +135,15 @@ public sealed class MessageTemplateRenderer
             }
 
             seen.Add(propertyToken.Name);
+            // The copy keeps the visibility tag. The console and the live view
+            // find the last property of a name, which is this copy, and an async
+            // sink reads the tag to make the text on the calling thread.
             scratch.Add(new LogProperty(
                 propertyToken.Name,
                 property.ResolvedValue,
                 propertyToken.CaptureMode,
-                propertyToken.Format));
+                propertyToken.Format,
+                property.Visibility));
             addedExtra = true;
         }
 

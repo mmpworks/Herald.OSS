@@ -1,5 +1,6 @@
 ﻿#nullable enable
 
+using MMP.Herald.Events;
 using System;
 using System.Collections.Generic;
 using System.Text;
@@ -43,7 +44,7 @@ public sealed class StandardLogOutputTransformer : ILogOutputTransformer
             builder.Append(' ');
             builder.Append(pair.Key);
             builder.Append('=');
-            builder.Append(pair.Value?.ToString() ?? "null");
+            builder.Append(ValueText.Of(pair.Key, pair.Value));
         }
 
         CollectionPool.ReturnContextPairs(sortedPairs);

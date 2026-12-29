@@ -281,7 +281,8 @@ public sealed class QuickLogResult : System.IAsyncDisposable
     /// Two-phase walk. <see cref="LoggingBootstrapResult.AsyncResource"/>
     /// runs first — it carries the async drain semantics for
     /// <see cref="MMP.Herald.Pipeline.AsyncLogger"/> /
-    /// <see cref="MMP.Herald.Pipeline.BatchingLogger"/> / similar
+    /// <see cref="MMP.Herald.Pipeline.BatchingLogger"/> /
+    /// <see cref="FastPathAsyncSink"/> / similar
     /// wrappers. Then <see cref="LoggingBootstrapResult.SyncResources"/>
     /// runs — sync <see cref="System.IDisposable"/> sinks (file
     /// sinks and other handle-owners) that have no drain to await.

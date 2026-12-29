@@ -15,6 +15,7 @@ namespace MMP.Herald.Formatting;
 /// Formats log events using a user-defined output template string.
 /// Supported tokens: {Timestamp}, {Timestamp:format}, {Level}, {LevelKey}, {Category},
 /// {Message}, {Properties}, {Context}, {Exception}, {NewLine}.
+/// {Properties} leaves out a PiiSensitive property and shows a Silent one.
 /// Escaped braces {{ and }} render as literals. Unrecognized tokens render verbatim.
 ///
 /// Token dispatch uses a dictionary of delegates compiled once at construction,
@@ -103,10 +104,13 @@ public sealed class OutputTemplateFormatter : ILogFormatter
 
         foreach (var property in properties)
         {
+            // PiiSensitive only. A Silent value shows here, unlike in message text.
+            if (property.IsPiiSensitive) continue;
+
             if (!first) builder.Append(", ");
             builder.Append(property.Name);
             builder.Append('=');
-            builder.Append(property.ResolvedValue?.ToString() ?? "null");
+            builder.Append(ValueText.Of(property.Name, property.ResolvedValue));
             first = false;
         }
     }
@@ -124,7 +128,7 @@ public sealed class OutputTemplateFormatter : ILogFormatter
             if (!first) builder.Append(", ");
             builder.Append(pair.Key);
             builder.Append('=');
-            builder.Append(pair.Value?.ToString() ?? "null");
+            builder.Append(ValueText.Of(pair.Key, pair.Value));
             first = false;
         }
     }

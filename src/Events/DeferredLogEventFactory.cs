@@ -63,6 +63,12 @@ public sealed class DeferredLogEventFactory : ILogEventFactory
         {
             for (var i = 0; i < properties.Count; i++)
                 pooledProps.Add(properties[i]);
+
+            // Resolve before the enrichers read the values, as LogEventFactory
+            // does. An enricher that copies a value then copies text, not an
+            // object that would run on the drain thread. The pooled list is a
+            // copy already, so this allocates no second one.
+            LogPropertyEagerResolver.ResolveInPlace(pooledProps);
         }
 
         MergeInto(pooledCtx, defaultContext);
@@ -78,7 +84,8 @@ public sealed class DeferredLogEventFactory : ILogEventFactory
         // property after enrichers run, on the producer thread. Lazy
         // factories invoke here so the resolved value crosses the async
         // boundary instead of the factory closure. See LogEventFactory
-        // for the full rationale.
+        // for the full rationale. The caller's own properties are resolved
+        // already, so this pass does the work for enricher properties.
         LogPropertyEagerResolver.ResolveInPlace(pooledProps);
 
         // Add deferred sentinel and freeze into an immutable dictionary

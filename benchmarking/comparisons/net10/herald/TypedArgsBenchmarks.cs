@@ -15,23 +15,17 @@ namespace MMP.Herald.OSS.Benchmarks.Comparisons.HeraldRow;
 /// by <c>TypedArgsOverloadGenerator</c>) carry property values as
 /// typed generics from the call site through to the dispatcher.
 /// The dispatcher stores each value in a stack-allocated
-/// <c>LogPropertyCompact</c> (an <c>InlineArray</c> of N) whose
-/// <c>Value</c> field is <c>object?</c>.
+/// <c>LogPropertyCompact</c> (an <c>InlineArray</c> of N).
 /// </para>
 ///
 /// <para>
-/// <b>When all property values are reference types (strings,
-/// records, classes), the per-call cost is zero allocation.</b>
-/// The <c>object? Value</c> field stores the reference directly —
-/// no box is materialized. Mixed value-type properties (int, bool,
-/// double, DateTime) DO box at the <c>object?</c> boundary; each
-/// box is one heap allocation.
+/// A reference value (string, record, class) is stored as a reference.
+/// A scalar (int, bool, double, DateTime) is stored inline in the slot.
+/// Both shapes pass the dispatcher without a box.
 /// </para>
 ///
 /// <para>
-/// The bench pins both shapes so the narrative is honest: "zero
-/// alloc when your properties are reference types" rather than
-/// "zero alloc, always."
+/// The bench pins both shapes: all strings and mixed types.
 /// </para>
 /// </summary>
 [MemoryDiagnoser]
@@ -130,8 +124,8 @@ public class TypedArgsBenchmarks
     [Benchmark]
     public void Herald_TypedArgs_FourProps_MixedTypes()
     {
-        // Mixed: string, int, bool, double. The non-string values
-        // box at the dispatcher's object? boundary — one box each.
+        // Mixed: string, int, bool, double. The scalars are stored
+        // inline in the compact slot, with no box.
         _result.Logger.Information(LogCategory.App,
             "accept-four {A} {B} {C} {D}",
             "alpha", 7, true, 3.14);
@@ -151,7 +145,7 @@ public class TypedArgsBenchmarks
     [Benchmark]
     public void Herald_TypedArgs_TwelveProps_MixedTypes()
     {
-        // Mixed: string, int, bool, double × 3. Nine non-string values box.
+        // Mixed: string, int, bool, double × 3. Nine scalars, stored inline.
         _result.Logger.Information(LogCategory.App,
             "accept-twelve {A} {B} {C} {D} {E} {F} {G} {H} {I} {J} {K} {L}",
             "a", 1, true, 1.0,
@@ -172,7 +166,7 @@ public class TypedArgsBenchmarks
     [Benchmark]
     public void Herald_TypedArgs_SixteenProps_MixedTypes()
     {
-        // Worst case: 16 mixed types. Every non-string value boxes.
+        // Widest shape: 16 mixed values. Each scalar is stored inline.
         _result.Logger.Information(LogCategory.App,
             "telescope {A} {B} {C} {D} {E} {F} {G} {H} {I} {J} {K} {L} {M} {N} {O} {P}",
             "a", 1, true, 1.0,
@@ -197,8 +191,8 @@ public class TypedArgsBenchmarks
     [Benchmark]
     public void Herald_TypedArgs_EightProps_MixedTypes()
     {
-        // Mixed: string, int, bool, double × 2. The non-string values
-        // box at the dispatcher's object? boundary — four boxes.
+        // Mixed: string, int, bool, double × 2. Six scalars, stored
+        // inline with no box.
         _result.Logger.Information(LogCategory.App,
             "accept-eight {A} {B} {C} {D} {E} {F} {G} {H}",
             "a", 1, true, 1.0,

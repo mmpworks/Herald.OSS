@@ -17,7 +17,8 @@ namespace MMP.Herald.Bootstrap;
 /// <para>
 /// <see cref="AsyncResource"/> holds the async-disposable wrapper
 /// (drain-then-release semantics — <see cref="AsyncLogger"/>,
-/// <see cref="BatchingLogger"/>, etc.). <see cref="SyncResources"/>
+/// <see cref="BatchingLogger"/>, <see cref="FastPathAsyncSink"/>, etc.).
+/// <see cref="SyncResources"/>
 /// holds any sync <see cref="IDisposable"/> sinks tracked by the
 /// pipeline assembly — file sinks and other handle-owning sinks
 /// that need a plain <see cref="IDisposable.Dispose"/> call to

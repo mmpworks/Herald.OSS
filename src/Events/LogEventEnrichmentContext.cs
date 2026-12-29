@@ -68,6 +68,12 @@ public sealed class LogEventEnrichmentContext
     /// </summary>
     public bool WasContextModified { get; private set; }
 
+    // Destructuring rules of the pipeline. Null when it has none.
+    internal Pipeline.Kernel.FastPathDestructurer? DestructuringRules { get; set; }
+
+    private LogProperty WithRules(LogProperty property) =>
+        DestructuringRules is null ? property : DestructuringRules.Project(MessageTemplate, property);
+
     public void SetContextValue(string name, object? value)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
@@ -82,9 +88,16 @@ public sealed class LogEventEnrichmentContext
         string? format = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
-        _properties.Add(new LogProperty(name, value, captureMode, format));
+        _properties.Add(WithRules(new LogProperty(name, value, captureMode, format)));
     }
 
+    /// <summary>
+    /// Replace the value of the named property, or add the property. A replaced
+    /// property keeps its visibility tag, so a new value on a
+    /// <see cref="LogPropertyVisibility.PiiSensitive"/> property stays out of
+    /// message text. The event factory makes that value a string after the
+    /// enrichers run, on the calling thread.
+    /// </summary>
     public void UpsertProperty(
         string name,
         object? value,
@@ -98,15 +111,16 @@ public sealed class LogEventEnrichmentContext
             if (string.Equals(_properties[index].Name, name, StringComparison.Ordinal))
             {
                 var existing = _properties[index];
-                _properties[index] = new LogProperty(
-                    name,
-                    value,
-                    captureMode ?? existing.CaptureMode,
-                    format ?? existing.Format);
+                _properties[index] = WithRules(existing with
+                {
+                    Value = value,
+                    CaptureMode = captureMode ?? existing.CaptureMode,
+                    Format = format ?? existing.Format,
+                });
                 return;
             }
         }
 
-        _properties.Add(new LogProperty(name, value, captureMode, format));
+        _properties.Add(WithRules(new LogProperty(name, value, captureMode, format)));
     }
 }

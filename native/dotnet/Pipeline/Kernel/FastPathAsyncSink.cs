@@ -15,19 +15,17 @@ namespace MMP.Herald.Pipeline.Kernel;
 /// <summary>
 /// Kernel-aware async sink wrapper. Stays on the kernel fast path —
 /// the kernel hands the buffer directly to <see cref="Log(in LogEventBuffer)"/>;
-/// the producer constructs an inline <c>AsyncEnvelope</c> value on its stack,
-/// copies it into a bounded <see cref="Channel{T}"/>, and returns. A background
-/// task drains the channel and forwards events to the inner sink.
+/// the producer copies it into a reused <c>AsyncEnvelope</c>, writes that to a
+/// bounded <see cref="Channel{T}"/>, and returns. A background task drains the
+/// channel and forwards events to the inner sink.
 ///
 /// <para>
-/// <b>Lever A — inline envelope handoff.</b> The producer-side payload is
-/// the inline <c>AsyncEnvelope</c> struct: a header + <c>[InlineArray(8)]</c>
-/// slot buffer + optional overflow array. Zero per-event heap allocation on
-/// the producer when arity ≤ 8 (the 99%+ case); one overflow array when
-/// arity > 8. The earlier shape carried a heap <see cref="LogEvent"/>
-/// through <c>Channel&lt;LogEvent&gt;</c> at ~296 B/event. Design rationale
-/// and re-measure data:
-/// <c>docs/_wip/lever-a-paced-remeasure-2026-05-27/async-handoff-design-space-catalog.md</c>.
+/// <b>Reused envelopes.</b> Each sink keeps the envelopes that the drain has
+/// finished with and fills them again. The producer allocates only while the
+/// queue is deeper, or an event is wider, than that envelope has held before.
+/// After that an event of up to 16 properties allocates nothing on either
+/// thread, and numbers are not boxed. The queue carries a reference, so the
+/// size of an event does not lengthen the time under the queue's lock.
 /// </para>
 ///
 /// <para>
@@ -42,23 +40,22 @@ namespace MMP.Herald.Pipeline.Kernel;
 /// </para>
 ///
 /// <para>
-/// <b>Drain reconstitution.</b> The consumer reads each envelope and
-/// reconstitutes for the inner sink: when the inner implements
-/// <see cref="IKernelSink"/>, the drain builds a <see cref="LogEventBuffer"/>
-/// on its own stack (via an <c>[InlineArray(8)]</c> local) and hands it
-/// to <see cref="IKernelSink.Log(in LogEventBuffer)"/> — truly 0-alloc
-/// system-wide. When the inner is legacy-only, the drain materialises a
-/// heap <see cref="LogEvent"/> at the boundary and forwards via
-/// <see cref="ILogger.Log(LogEvent)"/> — the allocation moves from the
-/// producer thread to the drain thread, where it amortises behind the
-/// single-reader without producer contention.
+/// <b>What the inner sink receives.</b> The same shape the producer used, as on
+/// the sync route. A typed-argument call arrives in
+/// <see cref="LogEventBuffer.CompactProperties"/>; a call with full records
+/// arrives in <see cref="LogEventBuffer.Properties"/>. A sink must read the span
+/// that is not empty. The buffer is valid only during the call: the envelope is
+/// cleared and reused after it. When the inner is legacy-only, the drain
+/// materialises a heap <see cref="LogEvent"/> and forwards via
+/// <see cref="ILogger.Log(LogEvent)"/>; that allocation, and one box for each
+/// number, is on the drain thread.
 /// </para>
 ///
 /// <para>
-/// <b>Lazy-resolution contract.</b> The producer eagerly resolves
-/// <see cref="LogProperty.ResolvedValue"/> for any property whose
-/// <see cref="LogProperty.Value"/> is a <see cref="Func{T}"/> at envelope
-/// construction time. The factory runs on the producer thread while
+/// <b>Lazy-resolution contract.</b> When the producer fills the envelope, it
+/// calls the factory of each property whose value is a
+/// <see cref="Func{TResult}"/> and stores the result. A factory that throws
+/// gives a fallback text. The factory runs on the producer thread while
 /// the original async-flow context (tenant scope, HttpContext,
 /// AsyncLocal&lt;T&gt;) is still in effect. Deferring resolution to
 /// the drain thread is the cross-tenant PII vector closed in 0.10.2;
@@ -68,8 +65,8 @@ namespace MMP.Herald.Pipeline.Kernel;
 /// <para>
 /// <b>Cost shape.</b> Different from the in-pipeline transforms
 /// (redactor, sampler, enricher, dynamic level). Async is a producer/
-/// consumer split, not a per-event predicate; the producer always
-/// materialises to a value-typed envelope before enqueuing.
+/// consumer split, not a per-event predicate; the producer always copies
+/// the event into an envelope before enqueuing.
 /// </para>
 ///
 /// <para>
@@ -98,6 +95,7 @@ public sealed class FastPathAsyncSink : ILogger, IKernelSink, IAsyncDisposable
     private readonly ILogger _inner;
     private readonly IKernelSink? _innerKernel;
     private readonly Channel<AsyncEnvelope> _channel;
+    private readonly AsyncEnvelopePool _pool = new();
     private readonly CancellationTokenSource _cts;
     private readonly Task _consumer;
 
@@ -122,7 +120,10 @@ public sealed class FastPathAsyncSink : ILogger, IKernelSink, IAsyncDisposable
     private long _droppedCount;
     private long _writtenCount;
     private long _drainErrorCount;
-    private volatile bool _disposed;
+    private Task? _disposal;
+    private readonly object _forwarding = new();
+    private readonly ExecutionContext? _constructionContext = ExecutionContext.Capture();
+    private Task? _emptied;
 
     public FastPathAsyncSink(
         ILogger inner,
@@ -189,34 +190,54 @@ public sealed class FastPathAsyncSink : ILogger, IKernelSink, IAsyncDisposable
     /// </summary>
     public string ConstructionTenant => _constructionTenant;
 
+    /// <summary>The sink the consumer forwards to.</summary>
+    internal ILogger Inner => _inner;
+
+    /// <summary>True once the consumer has finished and no event is queued.</summary>
+    internal bool IsDrained => UndeliveredCount == 0;
+
     /// <summary>
-    /// Kernel-path entry. Materialise the buffer to an inline value-typed
-    /// envelope on the producer's stack, enqueue, return. Zero heap on the
-    /// producer when arity ≤ 8; one overflow array when arity > 8. The
-    /// envelope ride is by-value into the channel slot.
+    /// Events still queued, plus the one a running consumer holds. Use it after
+    /// a drain: while the queue is open, an idle consumer counts as one too.
+    /// </summary>
+    internal long UndeliveredCount => Volatile.Read(ref _emptied) switch
+    {
+        null => _channel.Reader.Count + (_consumer.IsCompleted ? 0 : 1),
+        { IsCompletedSuccessfully: true } => 0,
+        // The closing thread can hold an event after the consumer has ended.
+        _ => _channel.Reader.Count + 1,
+    };
+
+    /// <summary>
+    /// Kernel-path entry. Copy the buffer into a reused envelope, enqueue,
+    /// return. The producer allocates only when the queue is deeper than it
+    /// has been before; a warm sink allocates nothing, at any property count
+    /// up to 16. An event with more than 16 properties allocates one array on
+    /// each call.
     /// </summary>
     public void Log(in LogEventBuffer buffer)
     {
-        var envelope = new AsyncEnvelope(in buffer);
-        if (_channel.Writer.TryWrite(envelope))
-        {
-            Interlocked.Increment(ref _writtenCount);
-        }
-        else
-        {
-            Interlocked.Increment(ref _droppedCount);
-        }
+        var envelope = _pool.Rent();
+        envelope.Fill(in buffer);
+        Enqueue(envelope);
     }
 
     /// <summary>
-    /// Chain-path entry. Wraps the heap event in the inline envelope so the
-    /// drain code uniformly handles one shape. The eager-resolution pass
-    /// happens here on the producer thread (the chain caller's thread),
-    /// preserving the lazy-resolution contract.
+    /// Chain-path entry. Copies the heap event into the same envelope, so the
+    /// drain handles one type. Lazy factories resolve here, on the chain
+    /// caller's thread, which keeps the lazy-resolution contract.
     /// </summary>
     public void Log(LogEvent logEvent)
     {
-        var envelope = new AsyncEnvelope(logEvent);
+        var envelope = _pool.Rent();
+        envelope.Fill(logEvent);
+        Enqueue(envelope);
+    }
+
+    // After a successful write the drain owns the envelope, so the producer
+    // must not touch it again. A refused envelope is still the producer's.
+    private void Enqueue(AsyncEnvelope envelope)
+    {
         if (_channel.Writer.TryWrite(envelope))
         {
             Interlocked.Increment(ref _writtenCount);
@@ -224,6 +245,42 @@ public sealed class FastPathAsyncSink : ILogger, IKernelSink, IAsyncDisposable
         else
         {
             Interlocked.Increment(ref _droppedCount);
+            _pool.Return(envelope);
+        }
+    }
+
+    // Read and forward one event as a unit. At a close, the consumer and the
+    // closing thread both call this: the lock keeps the order, and keeps the
+    // sink from getting two events at once.
+    private bool ForwardNext()
+    {
+        lock (_forwarding)
+        {
+            if (!_channel.Reader.TryRead(out var envelope)) return false;
+
+            try
+            {
+                ForwardEnvelope(envelope);
+            }
+            catch (Exception ex)
+            {
+                // L5 of the async-sink cross-tenant PII fix (0.10.2):
+                // structured fail-loud, never drop. We DO NOT re-throw
+                // (would starve the sink) and we DO NOT include the
+                // envelope's original properties in the failure event
+                // (no PII propagation through the error path). The
+                // diagnostic carries the envelope's GenSource (audit
+                // context) + the exception type, nothing else.
+                Interlocked.Increment(ref _drainErrorCount);
+                ReportDrainForwardError(envelope, ex);
+            }
+            finally
+            {
+                // Last: the error report above still reads the envelope.
+                _pool.Return(envelope);
+            }
+
+            return true;
         }
     }
 
@@ -243,31 +300,14 @@ public sealed class FastPathAsyncSink : ILogger, IKernelSink, IAsyncDisposable
             ReportDrainEntryTenantMismatch();
         }
 
-        try
+        // The wait takes no token on purpose. Without one, the channel reuses a
+        // single waiter; with one, it allocates a waiter each time the drain goes
+        // to sleep. Shutdown still ends the wait: only DisposeAsync cancels, and
+        // it completes the writer first.
+        while (!_cts.IsCancellationRequested
+            && await _channel.Reader.WaitToReadAsync().ConfigureAwait(false))
         {
-            await foreach (var envelope in _channel.Reader.ReadAllAsync(_cts.Token).ConfigureAwait(false))
-            {
-                try
-                {
-                    ForwardEnvelope(envelope);
-                }
-                catch (Exception ex)
-                {
-                    // L5 of the async-sink cross-tenant PII fix (0.10.2):
-                    // structured fail-loud, never drop. We DO NOT re-throw
-                    // (would starve the sink) and we DO NOT include the
-                    // envelope's original properties in the failure event
-                    // (no PII propagation through the error path). The
-                    // diagnostic carries the envelope's GenSource (audit
-                    // context) + the exception type, nothing else.
-                    Interlocked.Increment(ref _drainErrorCount);
-                    ReportDrainForwardError(envelope, ex);
-                }
-            }
-        }
-        catch (OperationCanceledException)
-        {
-            // Normal shutdown.
+            while (ForwardNext()) { }
         }
     }
 
@@ -294,7 +334,7 @@ public sealed class FastPathAsyncSink : ILogger, IKernelSink, IAsyncDisposable
         catch { /* failure-sink itself failed; swallow to keep drain alive */ }
     }
 
-    private void ReportDrainForwardError(in AsyncEnvelope envelope, Exception ex)
+    private void ReportDrainForwardError(AsyncEnvelope envelope, Exception ex)
     {
         if (_failureSink is null) return;
         // Carry only audit context — GenSource + envelope.TimeUtc + Level
@@ -314,56 +354,14 @@ public sealed class FastPathAsyncSink : ILogger, IKernelSink, IAsyncDisposable
         catch { /* failure-sink itself failed; swallow to keep drain alive */ }
     }
 
-    // Forward one envelope to the inner sink. Splits on inner-sink kind:
-    //   IKernelSink -> reconstitute LogEventBuffer on the drain's own stack
-    //                  via an [InlineArray(8)] local; truly 0-alloc.
-    //   else        -> materialise a heap LogEvent; the allocation moves
-    //                  to the drain thread (alloc relocated, not removed).
-    private void ForwardEnvelope(in AsyncEnvelope envelope)
+    // Forward one envelope to the inner sink in the shape the producer used.
+    // A legacy inner needs a heap LogEvent, so that allocation, and one box for
+    // each scalar, happen here on the drain thread.
+    private void ForwardEnvelope(AsyncEnvelope envelope)
     {
-        if (_innerKernel is not null)
-        {
-            ForwardAsBuffer(in envelope);
-        }
-        else
-        {
-            ForwardAsHeapEvent(in envelope);
-        }
-    }
-
-    private void ForwardAsBuffer(in AsyncEnvelope envelope)
-    {
-        if (envelope.Count <= 8)
-        {
-            LogPropertyDrainBuffer8 stackBuf = default;
-            var props = ((Span<LogProperty>)stackBuf).Slice(0, envelope.Count);
-            envelope.WriteSlotsTo(props);
-            var buffer = new LogEventBuffer(
-                envelope.TimeUtc, envelope.Level, envelope.Category,
-                envelope.MessageTemplate, envelope.Message, props,
-                envelope.EventId, envelope.GenSource);
-            _innerKernel!.Log(in buffer);
-        }
-        else
-        {
-            // Overflow: reconstitute via heap array (rare path, arity > 8).
-            var heapProps = envelope.ReconstituteProperties();
-            var buffer = new LogEventBuffer(
-                envelope.TimeUtc, envelope.Level, envelope.Category,
-                envelope.MessageTemplate, envelope.Message, heapProps,
-                envelope.EventId, envelope.GenSource);
-            _innerKernel!.Log(in buffer);
-        }
-    }
-
-    private void ForwardAsHeapEvent(in AsyncEnvelope envelope)
-    {
-        var evt = new LogEvent(
-            envelope.TimeUtc, envelope.Level, envelope.Category,
-            envelope.MessageTemplate, envelope.Message,
-            envelope.ReconstituteProperties(), LogEvent.EmptyContext,
-            envelope.EventId, CausedBy: null, GenSource: envelope.GenSource);
-        _inner.Log(evt);
+        var buffer = envelope.ToBuffer();
+        if (_innerKernel is not null) _innerKernel.Log(in buffer);
+        else _inner.Log(buffer.ToLogEvent());
     }
 
     /// <summary>
@@ -380,9 +378,10 @@ public sealed class FastPathAsyncSink : ILogger, IKernelSink, IAsyncDisposable
     /// every queued event into the inner sink. Returns <c>true</c> when
     /// the consumer drained successfully within <paramref name="timeout"/>;
     /// <c>false</c> when the wait timed out (the consumer is still alive,
-    /// the events still in flight). Callers that need a hard cutoff after
-    /// timeout should follow up with <see cref="DisposeAsync"/>, which
-    /// cancels the consumer if drain timed out.
+    /// the events still in flight). There is no hard cutoff: after a
+    /// time-out <see cref="DisposeAsync"/> cancels, but a consumer that
+    /// has started still forwards the whole backlog, and the dispose
+    /// waits for it. An inner sink that never returns keeps it waiting.
     ///
     /// <para>
     /// <b>Idempotent.</b> Subsequent calls return immediately because the
@@ -402,14 +401,25 @@ public sealed class FastPathAsyncSink : ILogger, IKernelSink, IAsyncDisposable
         // thread, any number of times.
         _channel.Writer.TryComplete();
 
+        var emptied = StartEmptying();
         try
         {
-            await _consumer.WaitAsync(timeout, cancellationToken).ConfigureAwait(false);
+            await emptied.WaitAsync(timeout, cancellationToken).ConfigureAwait(false);
             return true;
         }
         catch (TimeoutException)
         {
-            return false;
+            // A busy pool can deliver the time-out late, after the work ended.
+            return emptied.IsCompletedSuccessfully;
+        }
+    }
+
+    private Task StartEmptying()
+    {
+        lock (_channel)
+        {
+            return _emptied ??= ClosingThread.Run(
+                _constructionContext, () => { while (ForwardNext()) { } }, _consumer);
         }
     }
 
@@ -420,16 +430,22 @@ public sealed class FastPathAsyncSink : ILogger, IKernelSink, IAsyncDisposable
     public ValueTask<bool> DrainAsync() =>
         DrainAsync(DefaultDrainTimeout, CancellationToken.None);
 
-    public async ValueTask DisposeAsync()
+    public ValueTask DisposeAsync()
     {
-        if (_disposed) return;
-        _disposed = true;
+        // Every caller waits for the same close. A caller that returned early
+        // would go on to close the sinks while the queue still writes to them.
+        lock (_channel) return new ValueTask(_disposal ??= CloseAsync());
+    }
 
-        // Drain first; if it times out, fall through to cancellation so
-        // the consumer task does not pin the instance forever.
+    private async Task CloseAsync()
+    {
+        // Drain first. After a time-out the cancel stops only a consumer
+        // that has not started yet. A started consumer forwards the rest
+        // of the backlog, and this method waits for it to end.
         if (await DrainAsync(DefaultDrainTimeout, CancellationToken.None).ConfigureAwait(false))
         {
-            _cts.Dispose();
+            // The consumer may still wait for a worker, only to find the queue empty.
+            if (_consumer.IsCompleted) _cts.Dispose();
             return;
         }
 

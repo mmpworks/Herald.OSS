@@ -19,12 +19,21 @@ automatically. AOT-clean. Trim-safe. The full surface — the Serilog
 compatibility layer and the zero-allocation typed path alike — ships on
 all three TFMs with no feature gap between them.
 
-## Status — v0.14.1
+## Status — v0.14.2
 
 Herald.OSS is the canonical Apache 2.0 upstream that the rest of the
 Herald ecosystem absorbs from.
 
-v0.14.1 is a **security and reliability** release. Upgrade if you use
+v0.14.2 is a **security and reliability** release. Upgrade if you use
+`Destructure<T>`, `WithDestructuringPolicy` or
+`LogPropertyVisibility.PiiSensitive` to hide data. In 0.14.1 and earlier, a
+rule did not cover every output, and a tagged value still showed in message
+text. Check your stored logs. The release also keeps lines that hold a broken
+value, empties the async queues on close, and makes the flight recorder add no
+memory per line. Details in the
+[CHANGELOG](CHANGELOG.md).
+
+v0.14.1 was a **security and reliability** release. Upgrade if you use
 `WithFastRedaction`. In 0.14.0 and earlier, its rules were skipped for
 events that left the kernel path (custom filters, async logging,
 `ForContext` loggers, and some Microsoft.Extensions.Logging calls), so
@@ -144,7 +153,7 @@ legacy `ILogger` contract still works — the composite builds one heap
 `LogEvent` lazily, just for that child. This closes the per-event drain
 allocation a multi-sink pipeline used to pay. The takeaway holds across
 every sink: **a sink that implements `IKernelSink` (the default through
-`HeraldSinkBase`) keeps the async path 0-alloc; a legacy-only sink moves
+`HeraldSinkBase`) keeps the async path 0-alloc for up to 16 properties; a legacy-only sink moves
 that one allocation to the drain thread, off the producer.**
 
 v0.10.3 adds the **OTLP optional-level default.** OTLP log records carry
@@ -169,25 +178,21 @@ restating the detail.
   fix is layered: the producer resolves every `Func<object?>` value
   eagerly while the original scope is still in effect, the factory
   finalisation pass walks the property list before the immutable event
-  freezes, `LogPropertyVisibility.PiiSensitive` forces resolved PII
-  values through `.ToString()` at the producer boundary, the drain
+  freezes, a value tagged `LogPropertyVisibility.PiiSensitive` (lazy,
+  passed directly, or set by an enricher) becomes a string through
+  `.ToString()` on the producer thread before an async route queues the
+  event, the drain
   entry asserts the consumer thread's tenant matches the construction-
   time tenant, and a structured fail-loud diagnostic path replaces the
   prior empty catch. Full posture, threat model, and trust boundary:
   [Async-sink cross-tenant PII — security posture](https://github.com/mmpworks/Herald.Documentation/blob/main/prose/herald-oss/explanation/security/async-sink-cross-tenant-pii-posture.md).
 
-- **Lever A — inline `AsyncEnvelope` as the default async-handoff.**
-  `FastPathAsyncSink` now rides a `Channel<AsyncEnvelope>` instead of a
-  `Channel<LogEvent>`. The producer constructs a value-typed envelope
-  (header + `[InlineArray(8)]` slot buffer + optional overflow array)
-  on its stack and copies it into the channel — zero per-event heap
-  on the producer for the 99%+ arity-≤-8 case. The drain reconstitutes
-  a `LogEventBuffer` on its own stack for `IKernelSink` inners (truly
-  0-alloc system-wide) or a heap `LogEvent` for legacy inners. The
-  paced-regime re-measure at 24-conn × 100KHz pacing-locks throughput
-  and produces ~6× fewer gen0 collections / ~15× fewer gen1; the
-  oversubscription regime at 96-conn flat-out doubles throughput and
-  cuts B/event from 296 to 0.3. Public API unchanged.
+- **Lever A — the async handoff.** `FastPathAsyncSink` copies each event into a
+  reused envelope and writes a reference to it to a bounded channel. The drain
+  returns the envelope to the sink for the next event. Numbers stay unboxed. A
+  warm sink with an `IKernelSink` inner allocates nothing for an event of up to
+  16 properties. A legacy inner gets a heap `LogEvent`, built on the drain
+  thread.
   [Lever A async-handoff — design decision](https://github.com/mmpworks/Herald.Documentation/blob/main/prose/herald-oss/explanation/design-decisions/lever-a-async-default.md).
 
 - **Canonical-equivalence-by-construction on the compact path.**
@@ -405,7 +410,7 @@ dotnet add package Herald.OSS
 Or pin the version in your project file:
 
 ```xml
-<PackageReference Include="Herald.OSS" Version="0.14.1" />
+<PackageReference Include="Herald.OSS" Version="0.14.2" />
 ```
 
 ## Quick example

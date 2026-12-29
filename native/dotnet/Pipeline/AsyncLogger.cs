@@ -65,6 +65,12 @@ public sealed class AsyncLogger : ILogger, IKernelSink, IAsyncDisposable, IDescr
     private readonly Action<LogEvent, DropReason>? _onEventDroppedWithReason;
     private readonly IPipelineDropSink _dropSink;
     private volatile bool _isDisposed;
+    private readonly ExecutionContext? _constructionContext;
+
+    // Held while one event is read and forwarded. At a close, the consumer and
+    // the closing thread both read the queue: this keeps the order, and keeps
+    // the sinks from getting two events at once.
+    private readonly SemaphoreSlim _forwarding = new(1, 1);
 
     public AsyncLogger(
         ILogger next,
@@ -125,6 +131,7 @@ public sealed class AsyncLogger : ILogger, IKernelSink, IAsyncDisposable, IDescr
             FullMode = BoundedChannelFullMode.Wait
         });
 
+        _constructionContext = ExecutionContext.Capture();
         _processingTask = ProcessQueueAsync(_cancellationTokenSource.Token);
     }
 
@@ -359,11 +366,12 @@ public sealed class AsyncLogger : ILogger, IKernelSink, IAsyncDisposable, IDescr
             if (_drainTimeout.HasValue)
             {
                 // Wait for drain with timeout - prevents shutdown hangs when sinks are slow
-                var completedTask = await Task.WhenAny(
-                    _processingTask,
+                var emptied = StartEmptying();
+                await Task.WhenAny(
+                    emptied,
                     Task.Delay(_drainTimeout.Value)).ConfigureAwait(false);
 
-                if (completedTask != _processingTask)
+                if (!emptied.IsCompleted)
                 {
                     // Drain timed out - cancel and proceed
                     _cancellationTokenSource.Cancel();
@@ -424,6 +432,49 @@ public sealed class AsyncLogger : ILogger, IKernelSink, IAsyncDisposable, IDescr
         DefaultSchema[0] with { DefaultValue = Capacity },
         DefaultSchema[1] with { DefaultValue = DropStrategy },
     ];
+    private Task StartEmptying()
+    {
+        var token = _cancellationTokenSource.Token;
+        return ClosingThread.Run(_constructionContext, () => EmptyQueue(token), _processingTask);
+    }
+
+    // Blocks on purpose: this thread must not depend on a thread-pool worker.
+    private void EmptyQueue(CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            _forwarding.Wait(cancellationToken);
+            try
+            {
+                if (!_channel.Reader.TryRead(out var logEvent)) return;
+                var forwarding = ForwardAsync(logEvent, cancellationToken);
+                if (!forwarding.IsCompletedSuccessfully) forwarding.AsTask().GetAwaiter().GetResult();
+            }
+            finally
+            {
+                _forwarding.Release();
+            }
+        }
+    }
+
+    private async ValueTask ForwardAsync(LogEvent logEvent, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await _next.LogAsync(logEvent, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // This queue is shutting down. Any other cancellation is the sink's
+            // own, such as a request that timed out, and is a failed event.
+            throw;
+        }
+        catch (Exception exception)
+        {
+            _failureSink.ReportFailure(logEvent, exception, nameof(AsyncLogger));
+        }
+    }
+
     private async Task ProcessQueueAsync(CancellationToken cancellationToken) {
         // Drain through LogAsync so network sinks that override it can use
         // HttpClient.SendAsync / Stream.WriteAsync end-to-end. Everything
@@ -434,20 +485,17 @@ public sealed class AsyncLogger : ILogger, IKernelSink, IAsyncDisposable, IDescr
         {
             while (await _channel.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false))
             {
-                while (_channel.Reader.TryRead(out var logEvent))
+                while (true)
                 {
+                    await _forwarding.WaitAsync(cancellationToken).ConfigureAwait(false);
                     try
                     {
-                        await _next.LogAsync(logEvent, cancellationToken).ConfigureAwait(false);
+                        if (!_channel.Reader.TryRead(out var logEvent)) break;
+                        await ForwardAsync(logEvent, cancellationToken).ConfigureAwait(false);
                     }
-                    catch (OperationCanceledException)
+                    finally
                     {
-                        // Shutdown races — let the outer catch handle teardown.
-                        throw;
-                    }
-                    catch (Exception exception)
-                    {
-                        _failureSink.ReportFailure(logEvent, exception, nameof(AsyncLogger));
+                        _forwarding.Release();
                     }
                 }
             }

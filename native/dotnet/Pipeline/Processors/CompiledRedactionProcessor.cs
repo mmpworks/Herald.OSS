@@ -154,7 +154,7 @@ public sealed class CompiledRedactionProcessor : ILogEventProcessor
                 continue;
             }
 
-            var resolvedValue = property.ResolvedValue?.ToString() ?? "null";
+            var resolvedValue = Events.ValueText.Of(property.Name, property.ResolvedValue);
 
             if (matchedRule.ValueRegex is not null && !matchedRule.ValueRegex.IsMatch(resolvedValue))
             {

@@ -1,5 +1,6 @@
 ﻿#nullable enable
 
+using MMP.Herald.Events;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -510,6 +511,18 @@ public sealed partial class QuickLogBuilder
             InstallFastPathAsyncSinkWrapper(bootstrapResult.Logger, accessor, asyncCapacity);
         }
 
+        // Hand the wrapper to AsyncResource, which every shutdown route
+        // disposes before the sinks. A hot-reload pipeline gets the owner even
+        // when it has no wrapper yet, because a reload can install one.
+        if (_fastAsyncSinkCapacity is not null || bootstrapResult.HotReloadBootstrap is not null)
+        {
+            bootstrapResult = bootstrapResult with
+            {
+                AsyncResource = new FastPathAsyncSinkOwner(
+                    bootstrapResult.Logger, bootstrapResult.AsyncResource, bootstrapResult.FailureSink)
+            };
+        }
+
         // First-dispatch announcement suppression — must land BEFORE the
         // InstallNamingPolicy call below. InstallNamingPolicy is now the
         // announcement-fire site for builder-built loggers (the multi-policy
@@ -561,22 +574,17 @@ public sealed partial class QuickLogBuilder
             return;
         }
 
-        var asyncWrapper = new Pipeline.Kernel.FastPathAsyncSink(composite, boundedCapacity);
-        var newKernel = Pipeline.Kernel.KernelCompiler.CompileFanOut(
-            new MMP.Herald.ILogger[] { asyncWrapper });
-
-        // Install the wrapper first so a concurrent reload observing the
-        // logger sees a consistent (kernel + wrapper) pair after this
-        // call returns. Drain the prior wrapper if Install returned one.
-        var prior = logger.InstallFastPathAsyncSink(asyncWrapper);
-        logger.SwapKernel(newKernel);
+        // The slot swaps the wrapper and its kernel as one pair, and keeps
+        // the prior wrapper on its list until that queue is empty.
+        var prior = logger.FastPathAsyncSinkSlot.Install(composite, boundedCapacity);
 
         if (prior is not null)
         {
             // Drain the prior wrapper off-thread so we don't block the
             // caller. Drain is best-effort — if the prior inner is hung
             // the cancellation path inside DisposeAsync trips after the
-            // configured timeout.
+            // configured timeout. A dispose that starts meanwhile finds
+            // the prior wrapper in the slot and waits for it.
             _ = System.Threading.Tasks.Task.Run(async () =>
             {
                 try { await prior.DisposeAsync().ConfigureAwait(false); }
@@ -926,6 +934,9 @@ public sealed partial class QuickLogBuilder
     {
         if (_fastEnrichmentProperties is not { Count: > 0 } props) return null;
         var entries = new List<JsonFastPathEnrichmentEntry>(props.Count);
+        // A reload reads this text back, so the rules must run before it is written.
+        var rules = MMP.Herald.Pipeline.Kernel.FastPathDestructurer.For(
+            new MMP.Herald.Templating.DestructuringPolicyRegistry(_destructuringPolicies));
         foreach (var p in props)
         {
             // Only string-valued static properties survive into JSON. The
@@ -935,7 +946,9 @@ public sealed partial class QuickLogBuilder
             // path which can route through the EnricherJsonRegistry.
             entries.Add(new JsonFastPathEnrichmentEntry(
                 Name: p.Name,
-                Value: p.ResolvedValue?.ToString() ?? string.Empty));
+                Value: (rules is null ? p : rules.Project(string.Empty, p with { CaptureMode = MMP.Herald.Templating.LogPropertyCaptureMode.Destructure })).ResolvedValue is { } value
+                    ? MMP.Herald.Events.ValueText.Of(p.Name, value)
+                    : string.Empty));
         }
         return new JsonFastPathEnrichmentConfig(entries);
     }

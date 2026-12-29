@@ -100,6 +100,15 @@ public sealed partial class QuickLogBuilder
     /// stay on the legacy path until a separate experiment validates
     /// that shape.
     /// </para>
+    ///
+    /// <para>
+    /// A property keeps its visibility tag. The compact form of a typed-argument
+    /// or interpolated call has no field for a tag, so a logger with at least
+    /// one <c>Silent</c> or <c>PiiSensitive</c> property here sends those calls
+    /// down the full-property path. That allocates more for each event. A logger
+    /// with no tagged property is not affected. The exported JSON
+    /// configuration holds the value as plain text, without the tag.
+    /// </para>
     /// </summary>
     public QuickLogBuilder WithFastEnrichment(params MMP.Herald.Templating.LogProperty[] properties)
     {
@@ -165,6 +174,24 @@ public sealed partial class QuickLogBuilder
     /// (drain in-flight events on the old composite) and installs a new
     /// wrapper with the JSON-supplied capacity. No event is lost during
     /// the swap.
+    /// </para>
+    ///
+    /// <para>
+    /// <b>Shutdown.</b> Dispose the <see cref="QuickLogResult"/> before the
+    /// process exits. Dispose drains the queue, then releases the sinks. It
+    /// waits at most
+    /// <see cref="MMP.Herald.Pipeline.Kernel.FastPathAsyncSink.DefaultDrainTimeout"/>
+    /// for the queue; a sink whose own Dispose blocks is outside that limit.
+    /// Without a dispose, queued events are lost.
+    /// </para>
+    ///
+    /// <para>
+    /// Dispose is a shutdown, not a flush. An event logged while the queue
+    /// drains is dropped and counted. An event logged after it reaches the
+    /// sinks on the caller's thread only when every queue drained, and an audit
+    /// sink failure then throws to the caller. After a drain that timed out,
+    /// later events are dropped. Dispose reports lost events to the failure
+    /// sink, and so does the first event dropped after a time-out.
     /// </para>
     /// </summary>
     public QuickLogBuilder WithFastAsyncSink(int boundedCapacity = 4096)

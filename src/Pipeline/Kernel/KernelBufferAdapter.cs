@@ -51,9 +51,28 @@ public static class KernelBufferAdapter
         var heap = buffer.ToLogEvent();
         if (!string.IsNullOrEmpty(heap.Message)) return heap;
 
-        var rendered = SharedRenderer.Render(heap.MessageTemplate, heap.Properties);
-        return heap with { Message = rendered.Message };
+        try
+        {
+            return Render(heap);
+        }
+        catch (Exception)
+        {
+            // Rare: a value whose ToString throws, or a broken template or format.
+            // LogEventFactory answers the same way on the other route.
+            var repaired = heap with { Properties = LogEventFactory.WithThrowingValuesReplaced(heap.Properties) };
+            try
+            {
+                return Render(repaired);
+            }
+            catch (Exception ex)
+            {
+                return repaired with { Message = FallbackText.TemplateError(ex, heap.MessageTemplate) };
+            }
+        }
     }
+
+    private static LogEvent Render(LogEvent logEvent) =>
+        logEvent with { Message = SharedRenderer.Render(logEvent.MessageTemplate, logEvent.Properties).Message };
 
     /// <summary>
     /// Build a stack <see cref="LogEventBuffer"/> view over a heap

@@ -240,7 +240,7 @@ public sealed class MessagePackLogFormatter : ILogFormatter, IUtf8LogFormatter
                 WriteStr(output, $"{ex.GetType().Name}: {ex.Message}");
                 break;
             default:
-                WriteStr(output, value.ToString() ?? "");
+                WriteStr(output, ValueText.Of("value", value, whenNull: ""));
                 break;
         }
     }

@@ -20,8 +20,8 @@ this project adheres to [Semantic Versioning](https://semver.org/).
   - What to do: rebuild the assembly. For a library, use a build made against
     this version.
   - For the release: this change breaks binary compatibility. It must ship
-    under a new package version, after 0.14.0. The project file still says
-    0.14.0.
+    under a new package version, after 0.14.2. The project file still says
+    0.14.2.
   - Binds to a different overload with no error, on every C# version: a
     dictionary followed by an untyped `null` in the form with a category, such
     as `Information(LogCategory.App, "t", dictionary, null)`. Earlier versions
@@ -132,6 +132,188 @@ this project adheres to [Semantic Versioning](https://semver.org/).
   holes logged the two names swapped. A custom naming policy received `arg1`
   instead of the argument text. A call with one `dynamic` value no longer gets
   an interceptor.
+
+## [0.14.2] — 2026-12-28
+
+### Security
+
+- **`Destructure<T>` and `WithDestructuringPolicy` now hide the same parts on
+  every output.** In 0.14.1 and earlier, a rule such as
+  `Destructure<Customer>(c => new { c.Name })` with `{@Customer}` could still
+  print the whole object. The normal fast route ignored the rule. The console
+  ignored it on every route. The property values in JSON output, and in sinks that
+  read properties, also held the original object. Herald now applies the rule
+  where the value enters the logger, so nothing behind that point sees the
+  object. A rule that throws prints a notice in place of the object. **Action if
+  you use these rules to hide data:** upgrade, then check stored logs for values
+  the rules should have hidden. A rule still covers only values logged with
+  `{@Name}` or `LogPropertyCaptureMode.Destructure`. It does not cover
+  `{Name}`, values in a `ForContext` or scope dictionary, or events injected
+  through `Log(LogEvent)`.
+- **A value tagged `LogPropertyVisibility.PiiSensitive` now stays out of message
+  text.** In 0.14.1 and earlier, the console, text files and the live log view
+  printed it, although the documentation says they do not. On async routes, its
+  `ToString` could also run on another thread, outside the caller's tenant. The
+  entries under "Fixed" list each route. **Action if you use this tag:** upgrade,
+  then check stored text logs. JSON and OTLP output still
+  carry the value, as documented.
+
+### Changed
+
+- **The flight recorder adds no memory per line.** The slots are reserved once,
+  when the logger is built: 200 by default, changed with
+  `WithFlightRecorder(bufferSize: …)`. On .NET 10 in this test environment:
+
+  | Line | 0.14.1 | 0.14.2 |
+  |---|---:|---:|
+  | Held, 1 value | 580 ns, 640 B | 105 to 140 ns, 0 B |
+  | Written, 2 values, recorder on | 662 ns, 744 B | 75 to 100 ns, 0 B |
+
+  A logger with 200 slots reserves approximately 120 KB at the start.
+- Lines that carry an object, a scope or a tenant still build a full event. That
+  keeps destructuring rules, scope values and the tenant on replayed lines.
+- A pipeline with enrichers, custom decorators, async logging, batching or
+  filters also builds full events, as before.
+- **Dispose of a `WithFastAsyncSink` pipeline is a shutdown with a defined
+  contract.** An event logged while the queue drains is dropped and counted. An
+  event logged after dispose reaches the sinks on the caller's thread only when
+  every queue drained, and an audit sink failure there throws to the caller.
+  After a drain that timed out, later events are dropped and the first one
+  writes one line to the failure sink. `AsyncResource.DisposeAsync()` is not a
+  flush: the queue stays closed. The five-second limit covers the drain only, so
+  a sink whose own `Dispose` blocks is outside it. The first dispose of a used
+  queue writes one line with the events queued, delivered, failed, dropped by a
+  full queue, dropped during the drain and abandoned at the time-out. The line
+  goes to the failure sink when events were lost, and to `HeraldRuntimeMessages`
+  as an `Info` notice when none were. Pinned by `FastAsyncSinkDisposalReportTests`.
+
+- **On the async route, the inner kernel sink now receives typed-call properties
+  in `LogEventBuffer.CompactProperties`, as on the sync route.** Before, it
+  received them in `Properties`.
+  - Who is affected: an `IKernelSink` that reads only `buffer.Properties`.
+  - Symptom: zero properties and no error.
+  - What to do: read the span that is not empty, or call `buffer.ToLogEvent()`.
+    A sink that derives from `HeraldSinkBase` and keeps the default
+    implementation needs no change.
+- **JSON output on the async route now matches the sync route.** This applies
+  to each property of a typed call, strings included.
+  - `JsonFormatter` (the JSON file sink) writes `"count":{"value":"5"}`. Before,
+    it wrote `"count":{"value":"5","capture_mode":"Default"}`. The
+    `capture_mode` field is no longer written, also for `Destructure` and
+    `Stringify`.
+  - `Utf8JsonFormatter`, when a sink gives it the buffer, writes a number as a
+    number (`"value":42`). Before, it wrote a quoted string with a
+    `capture_mode` field.
+  - Who is affected: a log query that reads `capture_mode` from JSON written
+    behind `WithFastAsyncSink`. The query matches nothing and gives no error.
+
+- **An enricher now sees resolved values.** It gets a string for a
+  `PiiSensitive` value and the factory result for a lazy value. Before, it got
+  the original object and the factory. A copy that an enricher adds under a new
+  name has no visibility tag.
+
+### Known limits
+
+- **The exported JSON configuration holds a `WithFastEnrichment` value as plain
+  text, without its visibility tag.** This includes a `PiiSensitive` value.
+  Protect the output of `ExportConfigJson` as you protect the value.
+
+### Fixed
+
+- **A value whose `ToString` throws no longer loses its line.** On the normal
+  route the whole line disappeared from the console and from files. The line now
+  shows a notice in place of that value. A broken template or number format keeps
+  its line too.
+- **A `LogProperty` in a typed call keeps its tag.** In
+  `Information(category, "{Card} {Count}", cardProperty, 5)`, Herald used the whole
+  property as the value. The text form of a property shows its value, so a tagged
+  value could appear in message text. On .NET 8 this also happened when every
+  argument was a `LogProperty`. `InformationI($"…")`, `LogCompact` and an argument cast to
+  `object` had the same defect. The property now keeps its own name, value and tag.
+  A call with such an argument builds full properties. Other calls do not change.
+  - `Information(category, $"{cardProperty}")` is not covered. C# builds that text
+    before Herald gets it. Use `InformationI` for an interpolated message.
+- **A `PiiSensitive` value no longer appears in message text.** The message
+  renderer, the console output and the live log view leave it out, as they do
+  for `Silent`. Structured output (JSON, OTLP) still carries the value.
+  `LogProperty.IsSilent` is now true for both.
+- **A hole with a capture mode or a format keeps the visibility tag.** For
+  `{@x}`, `{$x}` and `{x:N2}`, the console and the live log view now leave out a
+  `Silent` or `PiiSensitive` value, as they do for `{x}`. Before, they printed
+  it on a pipeline that does not use the kernel path. Structured output still
+  carries the value.
+- **The `{Properties}` token of an output template leaves out a `PiiSensitive`
+  property.** Before, a text file sink with such a template wrote its name and
+  value. A `Silent` property still shows in `{Properties}`, as before.
+- **A static property from `WithFastEnrichment` keeps its visibility tag on
+  every call form.** A typed-argument, interpolated or `LogCompact` call removed
+  the tag. A `Silent` or `PiiSensitive` value then showed in message text, the
+  live log view and `{Properties}`, and with `WithFastAsyncSink` an object ran its
+  `ToString` on the drain thread.
+  - Who is affected: a logger with at least one tagged static property. Those
+    calls now build full properties, which allocates more for each event, and a
+    kernel sink gets them in `Properties` and not in `CompactProperties`. A lazy
+    static value on such a logger now runs for each event on those calls, as it
+    does on a call with a property list.
+  - A logger with no tagged static property is not affected.
+- **An enricher that replaces a property keeps the visibility tag.**
+  `UpsertProperty`, and `AddOrUpdateProperty` in a Serilog enricher, removed the
+  tag. A `Silent` or `PiiSensitive` value then showed in message text. A new
+  value on a `PiiSensitive` property becomes a string on the calling thread.
+- **`FastPathAsyncSink` turns a `PiiSensitive` value into a string on the
+  calling thread.** This applies to a lazy value and to a value passed
+  directly. An event without such a property allocates nothing more than
+  before.
+- **`WithAsyncLogging`, `WithBatching` and `WithPostFiltering` receive resolved
+  values from a default pipeline.** A lazy value now runs once for each event,
+  on the calling thread, and a `PiiSensitive` value becomes a string there.
+  Before, a pipeline with no enricher, no scope and no call context resolved a
+  lazy value again on the thread that writes the event. The size check, the
+  message text and the event now use the same result. An event with no lazy value
+  and no `PiiSensitive` object allocates nothing more than before; a
+  `PiiSensitive` string or null adds nothing.
+- **An event passed to `Log(LogEvent)` is resolved on the calling thread.** This
+  applies to a pipeline built with `AllowExternalEventInjection()`. A lazy value
+  runs there, also for an event that a filter drops later, and a `PiiSensitive`
+  value becomes a string there. Your event is not changed. An event that needs
+  no such work reaches the pipeline as the same instance. An event that your code
+  gives to `PipelineBridge.Log` gets the same treatment, with or without that
+  setting.
+- **Disposing a pipeline built with `WithFastAsyncSink` no longer loses its
+  queued events.** `AsyncResource` was null for this sink, so dispose released
+  the sinks at once and the queue died with the process. `QuickLogResult.DisposeAsync`,
+  the adapters' dispose and a direct dispose of `AsyncResource` now drain the
+  queue first and dispose the sinks after it. A stuck sink ends the wait after
+  the existing five-second drain time-out. `AsyncResource` is now also set on
+  every hot-reload pipeline, because a reload can add the async sink. Dispose
+  also drains the queues that earlier hot reloads replaced or removed; those
+  events were lost before. A reload that arrives after dispose started applies
+  without an async queue. Pinned by `FastAsyncSinkDisposalTests` and
+  `FastAsyncSinkReloadDisposalTests`.
+- **A sink that times out no longer stops `WithAsyncLogging()`.** A sink that threw
+  `OperationCanceledException`, such as an HTTP request that timed out, ended the
+  queue's reader for good. The event is now reported to the failure sink and the
+  queue goes on.
+- `WithFastAsyncSink()` together with `WithFlightRecorder()` wrote debug lines at
+  once. The recorder now holds them.
+
+- **The async sink no longer boxes numbers at the handoff.** `FastPathAsyncSink`
+  (`WithFastAsyncSink`) boxed each number on the calling thread: 24 bytes for
+  `int`, `long`, `double`, `bool`, `DateTime` and `TimeSpan`, and 32 bytes for
+  `Guid`, `decimal` and `DateTimeOffset`. It did this also for an event that the
+  full queue dropped. A warm sink with a kernel inner sink now allocates 0 bytes
+  on both threads for an event of up to 16 properties.
+- **The async sink no longer allocates when its drain wakes up.** Each time
+  `FastPathAsyncSink` ran out of events and waited for the next one, it
+  allocated 104 bytes on .NET 8 and .NET 9 and 96 bytes on .NET 10. An
+  application that logs a few lines at a time paid this on almost every line.
+- **`SafeCompositeLogger` no longer allocates an enumerator on its kernel
+  path.** The enumerator cost 40 bytes for each event.
+- **The queue now carries a reference to a reused envelope.** Each sink keeps as
+  many spare envelopes as its deepest queue has needed, at most the queue
+  capacity. One envelope is about 0.5 KB for up to 8 properties and about
+  1.5 KB at 16 properties with both property shapes in use.
+
 
 ## [0.14.1] — 2026-12-28
 
