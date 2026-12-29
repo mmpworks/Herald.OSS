@@ -2,6 +2,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using MMP.Herald.Configuration;
 using MMP.Herald.Diagnostics;
 using MMP.Herald.Enrichers;
@@ -259,32 +260,16 @@ public sealed class DefaultLogPipelineFactory : ILogPipelineFactory
     // only sinks land on TrackSyncResource for plain Dispose() release.
     private static void RegisterSinkDisposables(PipelineAssemblyBuilder builder, ILogger routedSinks)
     {
-        if (routedSinks is SafeCompositeLogger composite)
-        {
-            foreach (var child in composite.Children)
-            {
-                RegisterOneSink(builder, child);
-            }
-        }
-        else
-        {
-            RegisterOneSink(builder, routedSinks);
-        }
-    }
+        builder.TrackAsyncResource(new AsyncSinkCloser(routedSinks));
 
-    private static void RegisterOneSink(PipelineAssemblyBuilder builder, ILogger sink)
-    {
-        // Async-first so a sink that implements both gets the drain
-        // semantics. Most "sink implements both" cases are wrappers
-        // (e.g. file writers around buffered streams) where the async
-        // path is the correct release path.
-        if (sink is IAsyncDisposable async)
+        IReadOnlyList<ILogger> sinks = routedSinks is SafeCompositeLogger composite
+            ? composite.Children
+            : [routedSinks];
+
+        // Async first: a sink with both closes belongs to AsyncSinkCloser.
+        foreach (var sink in SinkClosing.Owners(sinks).Where(static s => SinkClosing.AsyncClose(s) is null))
         {
-            builder.TrackAsyncResource(async);
-        }
-        else if (sink is IDisposable sync)
-        {
-            builder.TrackSyncResource(sync);
+            builder.TrackSyncResource(sink as IDisposable);
         }
     }
 

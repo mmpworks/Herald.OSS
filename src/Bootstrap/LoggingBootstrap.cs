@@ -106,7 +106,8 @@ public sealed class LoggingBootstrap
 
         return new LoggingBootstrapResult(
             Logger: logger,
-            AsyncResource: composition.AsyncResource,
+            // A reload replaces the pipeline, so the final close asks for the live one.
+            AsyncResource: hotReloadBootstrap?.LiveResource ?? composition.AsyncResource,
             LevelRegistry: levelRegistry,
             FailureSink: _failureSink,
             DynamicLevelPolicy: policy.DynamicLevelPolicy,

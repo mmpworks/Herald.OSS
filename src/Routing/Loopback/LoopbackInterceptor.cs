@@ -3,6 +3,7 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
+using System.Threading.Tasks;
 using MMP.Herald.Configuration.Runtime;
 using MMP.Herald.Events;
 using MMP.Herald.Levels;
@@ -40,7 +41,7 @@ namespace MMP.Herald.Routing.Loopback;
 ///         dashboard's always-on observer of test traffic.</item>
 /// </list>
 /// </summary>
-public class LoopbackInterceptor : ILogger, IDisposable
+public class LoopbackInterceptor : ILogger, IDisposable, IAsyncDisposable
 {
     // ── Wrap factory ─────────────────────────────────────────────
     // Picks the kernel-aware variant when the inner sink implements
@@ -221,15 +222,60 @@ public class LoopbackInterceptor : ILogger, IDisposable
             Properties: props);
     }
 
+    // How long DisposeAsync waits for the sink. A batching sink gives its own
+    // drain five seconds, so this only ends a close that is stuck.
+    internal TimeSpan CloseTimeout { get; set; } = TimeSpan.FromSeconds(10);
+
+    /// <summary>True when the sink has an async close, which <see cref="Dispose"/> cannot run.</summary>
+    internal bool NeedsAsyncClose => SinkClosing.Unwrap(_innerSink) is IAsyncDisposable;
+
     public void Dispose()
     {
-        // Inner sink ownership stays with the factory chain; we only
-        // dispose our private file/URL legs. Interceptor disposal is
-        // best-effort because the disposable chain is shared with
-        // other wrappers (retry / metric / level filter).
+        DisposeLegs();
+        if (SinkClosing.Unwrap(_innerSink) is IDisposable disposable) disposable.Dispose();
+    }
+
+    /// <summary>
+    /// Closes the sink and waits until it has sent what it still holds. Throws
+    /// <see cref="TimeoutException"/> when the sink does not finish in time.
+    /// </summary>
+    public async ValueTask DisposeAsync()
+    {
+        try
+        {
+            switch (SinkClosing.Unwrap(_innerSink))
+            {
+                case IAsyncDisposable sink:
+                    await CloseWithinLimitAsync(sink).ConfigureAwait(false);
+                    break;
+                case IDisposable sink:
+                    sink.Dispose();
+                    break;
+            }
+        }
+        finally
+        {
+            DisposeLegs();
+        }
+    }
+
+    private async Task CloseWithinLimitAsync(IAsyncDisposable sink)
+    {
+        var close = sink.DisposeAsync().AsTask();
+        if (await Task.WhenAny(close, Task.Delay(CloseTimeout)).ConfigureAwait(false) != close)
+        {
+            throw new TimeoutException(
+                $"Sink '{_sinkName}' did not finish closing within {CloseTimeout.TotalSeconds} seconds. " +
+                "Events it still held may be lost.");
+        }
+
+        await close.ConfigureAwait(false);
+    }
+
+    private void DisposeLegs()
+    {
         _file?.Dispose();
         _url?.Dispose();
-        if (_innerSink is IDisposable disposable) disposable.Dispose();
     }
 }
 
